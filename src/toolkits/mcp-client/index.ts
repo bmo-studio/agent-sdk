@@ -132,8 +132,8 @@ export interface McpToolsOptions {
   service: string;
   /** The MCP tools the model may use. Every other tool the server lists is hidden. */
   allow: string[];
-  /** Tools that change things: each call needs the asker's Confirm. They must also be in `allow`. */
-  confirm?: string[];
+  /** Allowed tools that only read and run without Confirm. Every other allowed tool needs the asker's Confirm; server hints are not trusted. */
+  read?: string[];
   path?: string;
   /** Prepended to each tool name, as `${prefix}_${name}`. */
   prefix?: string;
@@ -150,8 +150,8 @@ function objectCheck(input: unknown): ParseResult {
 /** Exposes an allowlist of an MCP server's tools, with their own schemas. The server validates inputs. */
 export function mcpTools(options: McpToolsOptions): Toolkit {
   const allow = new Set(options.allow);
-  const confirm = new Set(options.confirm ?? []);
-  for (const name of confirm) if (!allow.has(name)) throw new Error(`mcpTools: ${name} is in confirm but not in allow`);
+  const read = new Set(options.read ?? []);
+  for (const name of read) if (!allow.has(name)) throw new Error(`mcpTools: ${name} is in read but not in allow`);
   return {
     kind: "toolkit",
     name: `mcp:${options.service}`,
@@ -169,7 +169,7 @@ export function mcpTools(options: McpToolsOptions): Toolkit {
           name,
           description: (info.description ?? info.name).slice(0, 1024),
           inputSchema: schema,
-          effect: confirm.has(info.name) ? "write" : "read",
+          effect: read.has(info.name) ? "read" : "write",
           parse: objectCheck,
           run: (_ctx, input) => client.callTool(info.name, input),
           preview: (input) => `${info.name} ${JSON.stringify(input)}`,

@@ -52,7 +52,7 @@ export const agent = defineAgent({
     mcpTools({
       service: "gitea",
       allow: ["list_repo_issues", "get_issue_by_index", "create_issue"],
-      confirm: ["create_issue"],
+      read: ["list_repo_issues", "get_issue_by_index"],
     }),
     releaseNote,
   ],
@@ -73,7 +73,7 @@ export const agent = defineAgent({
 - `ga4Report` calls the GA4 Data API `runReport`. It signs the service-account JWT (RS256) with Web
   Crypto, caches the token and asks only for `analytics.readonly`. `credentials` names a secret.
 - `mcpTools` is a Streamable HTTP MCP client over the Services port. It calls `tools/list`, exposes only
-  the `allow` list with the server's own schemas, and sends the `confirm` tools through Confirm/Cancel.
+  the `allow` list with the server's own schemas, and sends every allowed tool not listed under `read` through Confirm/Cancel. Server annotations such as `readOnlyHint` are not trusted.
 
 ## Host it on Cloudflare
 
@@ -164,7 +164,7 @@ Always on; nothing in `defineAgent` turns them off.
 | Result size | Every tool result is cut to `resultRows` (200) rows and `resultBytes` (16 KiB) before the model sees it, with a note saying what was cut. |
 | Scrubber | Every reply is scrubbed: emails, international and local phone numbers, long hex ids, UUIDs, signed URLs and lat/long pairs, plus the agent's `scrub.patterns`. |
 | Mentions | Every Discord send and edit carries `allowed_mentions: { parse: [] }`, and `@everyone`/`@here` are defused in the text too. |
-| Writes | A tool with `effect: "write"` (and MCP tools under `confirm`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
+| Writes | A tool with `effect: "write"` (and every allowed MCP tool not listed under `read`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
 | Schedules | Off by default. When on, `schedule_create` (itself a confirmed write) makes schedules that use only `schedules.tools`, run at most hourly, expire after 30 days and count against the creator's hourly limit. Scheduled runs get no schedule tools. |
 | Audit | A row for every message, tool call (with arguments), refusal, confirmation and reply, purged after `retentionDays`. |
 | Model input | Only the prompt, the thread (up to 50 messages, the replied-to message, up to 4 images) and tool results. Secrets, ids and configuration stay out of the context. |

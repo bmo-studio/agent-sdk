@@ -40,12 +40,12 @@ function fakeMcp() {
 }
 
 describe("mcpTools", () => {
-  it("exposes only allowlisted tools and routes confirm tools through Confirm", async () => {
+  it("exposes only allowlisted tools and runs only read tools without Confirm", async () => {
     const mcp = fakeMcp();
     const agent = defineAgent({
       ...echoAgent,
       name: "mcp-agent",
-      tools: [mcpTools({ service: "gitea", allow: ["list_issues", "create_issue"], confirm: ["create_issue"] })],
+      tools: [mcpTools({ service: "gitea", allow: ["list_issues", "create_issue"], read: ["list_issues"] })],
     });
     const model = scriptedModel(
       (request) => {
@@ -70,7 +70,22 @@ describe("mcpTools", () => {
     ]);
   });
 
-  it("refuses a confirm tool that is not allowed", () => {
-    expect(() => mcpTools({ service: "gitea", allow: ["a"], confirm: ["b"] })).toThrow();
+  it("refuses a read tool that is not allowed", () => {
+    expect(() => mcpTools({ service: "gitea", allow: ["a"], read: ["b"] })).toThrow();
+  });
+
+  it("treats an allowed tool missing from read as a write", async () => {
+    const mcp = fakeMcp();
+    const agent = defineAgent({
+      ...echoAgent,
+      name: "mcp-default",
+      tools: [mcpTools({ service: "gitea", allow: ["create_issue"] })],
+    });
+    const model = scriptedModel(() => callTool("create_issue", { title: "Bug" }), reply("Confirm the issue."));
+    const h = await createHarness({ agent, model, store: nodeSqliteStore(), services: mcp.services });
+    await h.start();
+    const question = await h.say("file a bug", { as: h.staff });
+    expect(mcp.calls).toEqual([]);
+    expect(h.repliesAfter(question).some((m) => m.content?.includes("create_issue"))).toBe(true);
   });
 });
