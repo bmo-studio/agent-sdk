@@ -1,0 +1,75 @@
+import { z } from "zod";
+import type { AgentStore } from "../store-sql/index.js";
+import { defineTool, type Tool } from "./define.js";
+import { randomId } from "./text.js";
+
+export const SCHEDULE_TTL_MS = 30 * 24 * 3600_000;
+export const MIN_SCHEDULE_HOURS = 1;
+export const MAX_SCHEDULES_PER_CREATOR = 10;
+export const SCHEDULE_TOOL_NAMES = new Set(["schedule_create", "schedule_list", "schedule_cancel"]);
+
+/** The built-in tools that manage schedules. They are never offered to a scheduled run. */
+export function scheduleTools(store: AgentStore, allowed: string[]): Tool[] {
+  if (!allowed.length) throw new Error("schedules.tools is empty");
+  const toolNames = z.enum(allowed as [string, ...string[]]);
+  return [
+    defineTool({
+      name: "schedule_create",
+      description: `Creates a recurring run of a prompt, at most hourly, that ends after 30 days. It may use only these tools: ${allowed.join(", ")}. The asker must confirm it.`,
+      input: z.object({
+        prompt: z.string().min(1).max(2000).describe("What to do on each run, written as a question to answer."),
+        everyHours: z.number().int().min(MIN_SCHEDULE_HOURS).max(24 * 7).describe("Hours between runs."),
+        tools: z.array(toolNames).min(1).describe("The tools a run may use."),
+      }),
+      effect: "write",
+      preview: (input) => `Every ${input.everyHours}h for 30 days, using ${input.tools.join(", ")}: ${input.prompt}`,
+      async run(ctx, input) {
+        if ((await store.schedulesBy(ctx.asker.id)).length >= MAX_SCHEDULES_PER_CREATOR) {
+          return { error: `you already have ${MAX_SCHEDULES_PER_CREATOR} schedules; cancel one first` };
+        }
+        const now = ctx.clock.now();
+        const id = randomId();
+        await store.createSchedule({
+          id,
+          creatorId: ctx.asker.id,
+          creatorName: ctx.asker.name,
+          channelId: ctx.channelId,
+          prompt: input.prompt,
+          tools: [...new Set(input.tools)],
+          everyMinutes: input.everyHours * 60,
+          nextRunAt: now + input.everyHours * 3600_000,
+          expiresAt: now + SCHEDULE_TTL_MS,
+          createdAt: now,
+        });
+        return { created: id, firstRunAt: new Date(now + input.everyHours * 3600_000).toISOString() };
+      },
+    }),
+    defineTool({
+      name: "schedule_list",
+      description: "Lists the asker's schedules.",
+      input: z.object({}),
+      effect: "read",
+      async run(ctx) {
+        const schedules = await store.schedulesBy(ctx.asker.id);
+        return schedules.map((s) => ({
+          id: s.id,
+          prompt: s.prompt,
+          everyHours: s.everyMinutes / 60,
+          tools: s.tools,
+          nextRunAt: new Date(s.nextRunAt).toISOString(),
+          expiresAt: new Date(s.expiresAt).toISOString(),
+        }));
+      },
+    }),
+    defineTool({
+      name: "schedule_cancel",
+      description: "Cancels one of the asker's schedules.",
+      input: z.object({ id: z.string().min(1).max(64) }),
+      effect: "write",
+      preview: (input) => `Cancel schedule ${input.id}`,
+      async run(ctx, input) {
+        return (await store.deleteSchedule(input.id, ctx.asker.id)) ? { cancelled: input.id } : { error: "no such schedule of yours" };
+      },
+    }),
+  ];
+}

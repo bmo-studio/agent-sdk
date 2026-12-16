@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "noEmit": true, "types": [] },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/hosts/**", "src/testing/index.ts"]
+}

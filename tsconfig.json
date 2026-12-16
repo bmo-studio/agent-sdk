@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "noEmit": true, "rootDir": ".", "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"] },
+  "include": ["src/hosts/cloudflare/**/*.ts", "examples/**/*.ts", "test/workers/**/*.ts"]
+}

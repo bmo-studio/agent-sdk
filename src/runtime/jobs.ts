@@ -1,0 +1,51 @@
+/** A message as the runtime sees it, whatever chat it came from. */
+export interface ChatMessage {
+  id: string;
+  channelId: string;
+  guildId?: string;
+  /** The channel the access list names: the channel itself, or a thread's parent. */
+  homeChannelId: string;
+  inThread: boolean;
+  author: { id: string; name: string };
+  roles: string[];
+  text: string;
+  images: string[];
+  attachments: string[];
+  replyTo?: ContextMessage & { id: string };
+}
+
+/** One earlier message the model sees. */
+export interface ContextMessage {
+  authorName: string;
+  fromBot: boolean;
+  text: string;
+  images: string[];
+}
+
+export interface ButtonClick {
+  id: string;
+  token: string;
+  applicationId: string;
+  customId: string;
+  user: { id: string; name: string };
+  roles: string[];
+  guildId?: string;
+  channelId: string;
+  messageId: string;
+}
+
+export type Job =
+  | { kind: "message"; message: ChatMessage }
+  | { kind: "click"; click: ButtonClick }
+  | { kind: "schedule"; scheduleId: string; runAt: number };
+
+export function jobKey(job: Job): string {
+  switch (job.kind) {
+    case "message":
+      return `message:${job.message.id}`;
+    case "click":
+      return `click:${job.click.id}`;
+    case "schedule":
+      return `schedule:${job.scheduleId}:${job.runAt}`;
+  }
+}
