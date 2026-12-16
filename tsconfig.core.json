@@ -1,6 +1,31 @@
 {
   "extends": "./tsconfig.base.json",
-  "compilerOptions": { "noEmit": true, "types": [] },
-  "include": ["src/**/*.ts"],
-  "exclude": ["src/hosts/**", "src/testing/index.ts"]
+  "compilerOptions": {
+    "noEmit": true,
+    "types": [],
+    "paths": {
+      "undici-types": [
+        "./types/undici-types.d.ts"
+      ],
+      "undici": [
+        "./types/undici-types.d.ts"
+      ],
+      "node-fetch": [
+        "./types/undici-types.d.ts"
+      ],
+      "@types/node-fetch": [
+        "./types/undici-types.d.ts"
+      ],
+      "form-data": [
+        "./types/undici-types.d.ts"
+      ]
+    }
+  },
+  "include": [
+    "src/**/*.ts"
+  ],
+  "exclude": [
+    "src/hosts/**",
+    "src/testing/index.ts"
+  ]
 }

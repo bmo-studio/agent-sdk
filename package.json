@@ -28,11 +28,12 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.build.cloudflare.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.build.cloudflare.json && node scripts/migrations.mjs",
     "typecheck": "tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.json",
     "lint": "eslint .",
-    "test": "vitest run",
-    "test:workers": "vitest run --config vitest.workers.config.ts"
+    "test": "vitest run && vitest run --config vitest.workers.config.ts",
+    "test:workers": "vitest run --config vitest.workers.config.ts",
+    "test:node": "vitest run"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",

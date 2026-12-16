@@ -1,0 +1,14 @@
+{
+  "name": "agent-sdk-host-test",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [{ "binding": "DB", "database_name": "test", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../../migrations" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "test-jobs" }],
+    "consumers": [{ "queue": "test-jobs", "max_batch_size": 1, "max_retries": 0 }]
+  },
+  "durable_objects": { "bindings": [{ "name": "GATEWAY", "class_name": "Gateway" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway"] }],
+  "vars": { "DISCORD_BOT_TOKEN": "test-token", "ANTHROPIC_API_KEY": "test-key" }
+}
