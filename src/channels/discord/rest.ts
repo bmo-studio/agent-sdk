@@ -174,6 +174,7 @@ export class DiscordChat implements ChatApi {
   }
 
   async whisper(click: ButtonClick, text: string): Promise<void> {
-    await this.rest.followup(click.applicationId, click.token, text, true);
+    const [applicationId, token] = click.replyHandle.split("/");
+    await this.rest.followup(applicationId!, token!, text, true);
   }
 }

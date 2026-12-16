@@ -106,7 +106,7 @@ export function toChatMessage(message: DiscordMessage, channel: DiscordChannel, 
   return {
     id: message.id,
     channelId: message.channel_id,
-    ...(message.guild_id ? { guildId: message.guild_id } : {}),
+    ...(message.guild_id ? { workspaceId: message.guild_id } : {}),
     homeChannelId: inThread ? (channel.parent_id ?? channel.id) : message.channel_id,
     inThread,
     author: { id: message.author?.id ?? "", name: displayName(message.author, message.member) },
@@ -124,12 +124,11 @@ export function toButtonClick(interaction: DiscordInteraction): ButtonClick | un
   if (!user) return undefined;
   return {
     id: interaction.id,
-    token: interaction.token,
-    applicationId: interaction.application_id,
+    replyHandle: `${interaction.application_id}/${interaction.token}`,
     customId: interaction.data.custom_id,
     user: { id: user.id, name: displayName(user, interaction.member) },
     roles: interaction.member?.roles ?? [],
-    ...(interaction.guild_id ? { guildId: interaction.guild_id } : {}),
+    ...(interaction.guild_id ? { workspaceId: interaction.guild_id } : {}),
     channelId: interaction.channel_id,
     messageId: interaction.message.id,
   };

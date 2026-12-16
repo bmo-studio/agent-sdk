@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { AssistantPart, ModelClient, ModelMessage, ModelRequest, ModelResponse, StopReason } from "./types.js";
+import type { AssistantPart, ModelClient, ModelMessage, ModelRequest, ModelResponse, StopReason } from "../types.js";
 
 export interface ClaudeOptions {
   apiKey: string;

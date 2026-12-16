@@ -1,5 +1,5 @@
 import type { ParseResult, Tool, Toolkit } from "../../runtime/define.js";
-import type { JsonSchema } from "../../model/types.js";
+import type { JsonSchema } from "../../models/types.js";
 import type { Services } from "../../ports.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";

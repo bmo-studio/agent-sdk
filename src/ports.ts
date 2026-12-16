@@ -34,7 +34,7 @@ export interface SqlRunResult {
   changes: number;
 }
 
-/** The agent's own SQLite database (D1 on Cloudflare). */
+/** The agent's own SQLite database. */
 export interface SqlStore {
   run(sql: string, params?: SqlValue[]): Promise<SqlRunResult>;
   all<T = Record<string, unknown>>(sql: string, params?: SqlValue[]): Promise<T[]>;
@@ -65,7 +65,7 @@ export interface PgClient {
   release(): Promise<void>;
 }
 
-/** Named read-only Postgres connections (Hyperdrive on Cloudflare). */
+/** Named read-only Postgres connections. */
 export interface SqlSource {
   connect(name: string): Promise<PgClient>;
   names(): string[];

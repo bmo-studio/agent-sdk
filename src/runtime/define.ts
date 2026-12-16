@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { JsonSchema } from "../model/types.js";
+import type { JsonSchema } from "../models/types.js";
 import type { Scheduler, Secrets, Services, SqlSource, Tracer } from "../ports.js";
 
 export type Effect = "read" | "write";
@@ -106,7 +106,8 @@ export interface AgentLimits {
 export interface AgentDefinition {
   name: string;
   prompt: string;
-  access: { guild: string; channels: string[]; roles: string[] };
+  /** Who may talk to the agent, in the channel's own ids: the workspace (a Discord server, a Slack team), its channels and member roles. */
+  access: { workspace: string; channels: string[]; roles: string[] };
   tools: Array<Tool | Toolkit>;
   policy: {
     scrub?: { patterns?: ScrubPattern[] };
@@ -123,17 +124,17 @@ export interface Agent extends Readonly<AgentDefinition> {
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const SNOWFLAKE = /^\d{5,25}$/;
+const CHANNEL_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 export function defineAgent(definition: AgentDefinition): Agent {
   const problems: string[] = [];
   if (!AGENT_NAME.test(definition.name)) problems.push("name must be lowercase letters, digits and dashes");
   if (!definition.prompt.trim()) problems.push("prompt is empty");
-  if (!SNOWFLAKE.test(definition.access.guild)) problems.push("access.guild must be a Discord id");
+  if (!CHANNEL_ID.test(definition.access.workspace)) problems.push("access.workspace must be an id");
   if (!definition.access.channels.length) problems.push("access.channels is empty");
   if (!definition.access.roles.length) problems.push("access.roles is empty");
   for (const id of [...definition.access.channels, ...definition.access.roles]) {
-    if (!SNOWFLAKE.test(id)) problems.push(`${id} is not a Discord id`);
+    if (!CHANNEL_ID.test(id)) problems.push(`${id} is not an id`);
   }
   const { limits } = definition.policy;
   for (const key of ["steps", "questionsPerHour", "maxTokens"] as const) {

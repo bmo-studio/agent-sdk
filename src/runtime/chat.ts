@@ -11,7 +11,7 @@ export interface SendOptions {
   buttons?: Button[];
 }
 
-/** What the runtime needs from a chat platform. Discord implements it in `channels/discord`. */
+/** What the runtime needs from a chat platform; each channel adapter implements it. */
 export interface ChatApi {
   /** Longest text one message can hold. */
   readonly maxLength: number;

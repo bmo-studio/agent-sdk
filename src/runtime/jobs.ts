@@ -2,7 +2,7 @@
 export interface ChatMessage {
   id: string;
   channelId: string;
-  guildId?: string;
+  workspaceId?: string;
   /** The channel the access list names: the channel itself, or a thread's parent. */
   homeChannelId: string;
   inThread: boolean;
@@ -24,12 +24,12 @@ export interface ContextMessage {
 
 export interface ButtonClick {
   id: string;
-  token: string;
-  applicationId: string;
+  /** Whatever the channel needs to answer this click privately; opaque to the runtime. */
+  replyHandle: string;
   customId: string;
   user: { id: string; name: string };
   roles: string[];
-  guildId?: string;
+  workspaceId?: string;
   channelId: string;
   messageId: string;
 }

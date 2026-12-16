@@ -46,7 +46,7 @@ describe("scenarios", () => {
     const text = JSON.stringify(request.messages);
     expect(text).toContain("please echo hello");
     expect(text).not.toContain("test-token");
-    expect(text).not.toContain(echoAgent.access.guild);
+    expect(text).not.toContain(echoAgent.access.workspace);
     expect(await kinds()).toEqual(["message", "tool_call", "reply"]);
     const toolRow = (await h.audit()).find((r) => r.kind === "tool_call")!;
     expect(toolRow.data).toMatchObject({ tool: "echo", input: { text: "hello" } });
@@ -107,11 +107,11 @@ describe("scenarios", () => {
     expect((await h.audit())[0]).toMatchObject({ kind: "refusal", data: { reason: "channel" } });
   });
 
-  it("refuses another guild", async () => {
+  it("refuses another workspace", async () => {
     h.discord.addChannel("300000000000000001", "300000000000000000");
-    await h.say("hello", { as: h.staff, channel: "300000000000000001", guild: "300000000000000000" });
+    await h.say("hello", { as: h.staff, channel: "300000000000000001", workspace: "300000000000000000" });
     expect(model.requests).toHaveLength(0);
-    expect((await h.audit())[0]).toMatchObject({ kind: "refusal", data: { reason: "guild" } });
+    expect((await h.audit())[0]).toMatchObject({ kind: "refusal", data: { reason: "workspace" } });
   });
 
   it("limits questions per asker per hour", async () => {

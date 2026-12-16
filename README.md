@@ -1,24 +1,32 @@
 # @bmo-studio/agent-sdk
 
-A secure-by-default SDK for always-on chat agents. You describe one agent with `defineAgent`; the
-runtime answers staff on Discord with Claude, through a plain tool loop, behind guardrails the agent
-cannot turn off. The first host is Cloudflare Workers.
+A secure-by-default SDK for always-on chat agents. You describe one agent with `defineAgent`: its
+prompt, who may talk to it, its tools and its limits. The runtime answers in chat through a plain
+tool loop, behind guardrails the agent cannot turn off.
+
+The core knows nothing about any one chat platform, model provider or hosting platform. Each comes in
+through a small interface, and the package ships one implementation of each:
+
+| Kind | Interface | Implemented | Import |
+| --- | --- | --- | --- |
+| Channel | `Channel` (inbound session + `ChatApi`) | Discord, over the gateway WebSocket | `@bmo-studio/agent-sdk/channels/discord` |
+| Model | `ModelClient` | Claude | `@bmo-studio/agent-sdk/models/claude` |
+| Host (runtime) | the eight ports in `ports.ts` | Cloudflare Workers | `@bmo-studio/agent-sdk/hosts/cloudflare` |
+
+The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/testing`.
 
 ```
 src/
   ports.ts            the eight ports a host implements
-  runtime/            defineAgent, defineTool, the agent loop and its guardrails
-  model/              ModelClient, and Claude behind it
-  channels/discord/   gateway protocol, REST helpers, message routing
+  runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
+  models/             ModelClient, and models/claude
+  channels/           channels/discord
+  hosts/              hosts/cloudflare (and a pg SqlSource shared by hosts)
   toolkits/           sql-readonly, ga4-report, mcp-client
-  store-sql/          one SQLite schema (D1) for limits, confirmations, schedules, jobs and audit
-  hosts/cloudflare/   createWorker: gateway Durable Object, queue consumer, cron, McpContainer
-  testing/            fake Discord, scripted model, harness, scenario and eval runners
+  store-sql/          one SQLite schema for limits, confirmations, schedules, jobs and audit
+  testing/            fake channel, scripted model, harness, scenario and eval runners
 examples/echo/        a throwaway agent with worker.ts and wrangler.jsonc
 ```
-
-Package exports: `@bmo-studio/agent-sdk` (core), `@bmo-studio/agent-sdk/cloudflare` (host) and
-`@bmo-studio/agent-sdk/testing`.
 
 ## Define an agent
 
@@ -41,8 +49,9 @@ const releaseNote = defineTool({
 export const agent = defineAgent({
   name: "product-manager",
   prompt: "You are the product manager's assistant. Answer from the data; say when you are unsure.",
+  // Ids in the channel's own terms: the workspace (a Discord server, a Slack team), channels and roles.
   access: {
-    guild: "123456789012345678",
+    workspace: "123456789012345678",
     channels: ["234567890123456789"],
     roles: ["345678901234567890"],
   },
@@ -52,7 +61,7 @@ export const agent = defineAgent({
     mcpTools({
       service: "gitea",
       allow: ["list_repo_issues", "get_issue_by_index", "create_issue"],
-      read: ["list_repo_issues", "get_issue_by_index"],
+      confirm: ["create_issue"],
     }),
     releaseNote,
   ],
@@ -67,23 +76,29 @@ export const agent = defineAgent({
 
 - `sqlReadonly` lets the model write SQL. It accepts one `SELECT`/`WITH`/`VALUES`/`TABLE` statement,
   runs it in a read-only transaction with a statement timeout, and reads it through a cursor capped at
-  `maxRows + 1`, returning rows plus `truncated`. The host sends every query with Postgres's extended
+  `maxRows + 1`, returning rows plus `truncated`. Hosts send every query with Postgres's extended
   protocol, which also refuses a second statement. Give the source a role that can only read what the
   agent may see.
 - `ga4Report` calls the GA4 Data API `runReport`. It signs the service-account JWT (RS256) with Web
   Crypto, caches the token and asks only for `analytics.readonly`. `credentials` names a secret.
 - `mcpTools` is a Streamable HTTP MCP client over the Services port. It calls `tools/list`, exposes only
-  the `allow` list with the server's own schemas, and sends every allowed tool not listed under `read` through Confirm/Cancel. Server annotations such as `readOnlyHint` are not trusted.
+  the `allow` list with the server's own schemas, and sends the `confirm` tools through Confirm/Cancel.
 
-## Host it on Cloudflare
+## Host it
+
+A host wires an agent to one channel and one model. With the implemented ones (Discord, Claude,
+Cloudflare Workers):
 
 ```ts
 // worker.ts
-import { createWorker, McpContainer } from "@bmo-studio/agent-sdk/cloudflare";
+import { discordChannel } from "@bmo-studio/agent-sdk/channels/discord";
+import { createWorker, McpContainer } from "@bmo-studio/agent-sdk/hosts/cloudflare";
+import { claude } from "@bmo-studio/agent-sdk/models/claude";
 import { agent } from "./agent";
 
 const worker = createWorker(agent, {
-  claude: { model: "claude-opus-5-5", effort: "medium" },
+  channel: discordChannel({ tokenSecret: "DISCORD_BOT_TOKEN" }),
+  model: (secrets) => claude({ apiKey: secrets.require("ANTHROPIC_API_KEY"), effort: "medium" }),
   bindings: {
     sources: { app: "APP_DB" },          // SqlSource name -> Hyperdrive binding
     services: { gitea: "GITEA_MCP" },    // Services name -> Container (or service) binding
@@ -130,28 +145,54 @@ export default { fetch: worker.fetch, queue: worker.queue, scheduled: worker.sch
 }
 ```
 
-Secrets (`wrangler secret put`): `DISCORD_BOT_TOKEN`, `ANTHROPIC_API_KEY`, and those listed in
-`bindings.secrets` or used by a container. Binding names can be changed through `bindings`.
+Secrets (`wrangler secret put`): whatever the channel and model read (here `DISCORD_BOT_TOKEN` and
+`ANTHROPIC_API_KEY`), plus those listed in `bindings.secrets` or used by a container. The channel and
+model can read any of the Worker's secrets; tools get only `bindings.secrets`.
 `examples/echo/wrangler.jsonc` is the annotated version.
 
-How the pieces fit:
+### Cloudflare Workers host
 
-- **Gateway Durable Object** opens the outbound WebSocket (`fetch` with `Upgrade: websocket`, then
-  `accept()`), keeps session id and sequence in its storage for resume, and drives heartbeat, hello
-  timeout and reconnect backoff from one alarm. It filters events and enqueues jobs; it never runs the
-  agent loop. An outbound socket cannot hibernate, so this object stays awake.
-- **Queue consumer** runs the agent loop for each job. Jobs are deduplicated in D1, so a redelivered
-  message is answered once; `max_retries` is 0 because an answer is not idempotent.
+- **Gateway Durable Object** holds the channel's session. It opens the outbound WebSocket (`fetch`
+  with `Upgrade: websocket`, then `accept()`), keeps resume state in its storage, and drives heartbeat,
+  hello timeout and reconnect backoff from one alarm. It enqueues jobs and never runs the agent loop.
+  An outbound socket cannot hibernate, so this object stays awake.
+- **Queue consumer** runs the agent loop for each job. Jobs are deduplicated in the store, so a
+  redelivered one is handled once; `max_retries` is 0 because an answer is not idempotent.
 - **Cron** (every minute) keeps the gateway connected, starts due schedules, expires confirmations and
   purges audit rows older than `retentionDays`.
-- **D1** holds the store (`wrangler d1 migrations apply`, and the runtime also applies the schema on
-  first use). **Hyperdrive** connections are opened with `pg`.
-- The Worker's own `fetch` answers only `/health`. Button clicks arrive over the gateway as
-  `INTERACTION_CREATE`, so leave the application's Interactions Endpoint URL empty.
+- **D1** is the `SqlStore` (`wrangler d1 migrations apply`; the runtime also applies the schema on
+  first use). **Hyperdrive** connections are opened with `pg`. **Containers** run MCP servers through
+  `McpContainer`, with internet off except `allowedHosts` and no route other than the binding.
+- The Worker's own `fetch` answers only `/health`.
 
-Discord setup: turn on the Message Content intent (Bot > Privileged Gateway Intents) and give the bot
-View Channel, Send Messages, Create Public Threads, Send Messages in Threads and Read Message History
-in the listed channels.
+### Discord channel
+
+Answers an @mention, a reply to one of its messages, or a message in a thread it opened; each new
+question opens a thread. The model sees up to 50 thread messages, the replied-to message and up to 4
+images. Button clicks arrive over the gateway, so leave the application's Interactions Endpoint URL
+empty. Turn on the Message Content intent and give the bot View Channel, Send Messages, Create Public
+Threads, Send Messages in Threads and Read Message History in the listed channels.
+
+### Claude model
+
+`claude()` defaults to `claude-opus-5-5` with adaptive thinking, effort `medium`, prompt caching on the
+system prompt and tools, and streaming. Server-side refusal fallbacks (`fallbacks: "default"`) are on;
+pass `fallbacks: false` to turn them off.
+
+## Adding a channel, model or host
+
+- **Model:** implement `ModelClient.complete(request)`: map the neutral messages (text, image URLs, tool
+  calls and tool results) to the provider's API, and return text, tool calls, a stop reason and usage.
+  Return the provider's own assistant content as `raw` if it must be replayed unchanged (as Claude's
+  thinking blocks are). Nothing else in the SDK depends on the provider.
+- **Channel:** implement `Channel`: `chat()` returns a `ChatApi` (send, edit with buttons, start a
+  thread, read history, typing, a private reply to a click), and `session()` turns the platform's
+  events into `message` and `click` jobs. A channel whose events come by webhook rather than a socket
+  (Slack's Events API, for example) would also need the host to route its HTTP requests, which hosts do
+  not do yet.
+- **Host:** implement the eight ports and call `createRuntime(agent, deps)`; run `runtime.handle(job)`
+  for each job and `runtime.tick()` on a schedule. A Node host would reuse `pgSource` and the
+  SQLite store used by the tests.
 
 ## Guardrails
 
@@ -159,29 +200,23 @@ Always on; nothing in `defineAgent` turns them off.
 
 | Guardrail | What it does |
 | --- | --- |
-| Access | Before any model call, a message is ignored unless the guild, the channel (or a thread under it) and one of the member's roles are listed. Refusals are audited. Button clicks need the guild and a role, and only the original asker can confirm. |
+| Access | Before any model call, a message is ignored unless the workspace, the channel (or a thread under it) and one of the member's roles are listed. Refusals are audited. Button clicks need the workspace and a role, and only the original asker can confirm. |
 | Limits | `steps` model calls and `maxTokens` tokens (input and output) per question; `questionsPerHour` per asker. |
 | Result size | Every tool result is cut to `resultRows` (200) rows and `resultBytes` (16 KiB) before the model sees it, with a note saying what was cut. |
 | Scrubber | Every reply is scrubbed: emails, international and local phone numbers, long hex ids, UUIDs, signed URLs and lat/long pairs, plus the agent's `scrub.patterns`. |
-| Mentions | Every Discord send and edit carries `allowed_mentions: { parse: [] }`, and `@everyone`/`@here` are defused in the text too. |
-| Writes | A tool with `effect: "write"` (and every allowed MCP tool not listed under `read`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
+| Mentions | Every send and edit pings no one (on Discord, `allowed_mentions: { parse: [] }`), and `@everyone`/`@here` are defused in the text too. |
+| Writes | A tool with `effect: "write"` (and MCP tools under `confirm`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
 | Schedules | Off by default. When on, `schedule_create` (itself a confirmed write) makes schedules that use only `schedules.tools`, run at most hourly, expire after 30 days and count against the creator's hourly limit. Scheduled runs get no schedule tools. |
 | Audit | A row for every message, tool call (with arguments), refusal, confirmation and reply, purged after `retentionDays`. |
-| Model input | Only the prompt, the thread (up to 50 messages, the replied-to message, up to 4 images) and tool results. Secrets, ids and configuration stay out of the context. |
+| Model input | Only the prompt, the thread and tool results. Secrets, ids and configuration stay out of the context. |
 
 ## Ports
 
 `src/ports.ts` defines `ChatConnection`, `JobQueue`, `SqlStore`, `Scheduler`, `SqlSource`, `Services`,
-`Secrets` and `Tracer` (optional; `noopTracer` by default). A host builds one typed config object
-(`hostConfig` on Cloudflare); nothing else reads the environment. Code outside `src/hosts/` uses only
-web-standard APIs, `pg` (through the `SqlSource` port) and the model SDK: `tsconfig.core.json` has no
-Node or Workers types, so a stray `node:` or `cloudflare:` import fails `npm run typecheck`, and ESLint
-rejects it too. A Node host can be added later as another implementation of the same ports.
-
-The model sits behind `ModelClient` (`claude()` is the Claude implementation: `claude-opus-5-5`,
-adaptive thinking, effort `medium`, prompt caching on the system prompt and tools, streaming, and
-server-side refusal fallbacks with `fallbacks: "default"`; pass `fallbacks: false` to turn them off).
-An OpenAI client would implement the same interface.
+`Secrets` and `Tracer` (optional; `noopTracer` by default). A host builds one typed config object;
+nothing else reads the environment. Code outside `src/hosts/` uses only web-standard APIs, `pg`
+(through the `SqlSource` port) and model SDKs: `tsconfig.core.json` has no Node or Workers types, so a
+stray `node:` or `cloudflare:` import fails `npm run typecheck`, and ESLint rejects it too.
 
 ## Testing
 
@@ -195,9 +230,10 @@ const question = await h.say("how many?", { as: h.staff });
 expect(h.repliesAfter(question)[0]?.content).toBe("One.");
 ```
 
-The harness runs messages through the real gateway, router, job, runtime and store against a fake
-Discord gateway and REST API, with a clock the test moves (`h.tick(ms)` runs the cron). `runScenarios`
-runs named scenarios on fresh harnesses; `runEvals` is a skeleton for grading answers from a real model.
+The harness runs messages through the real channel session, router, job, runtime and store against a
+fake of the implemented channel (a Discord gateway and REST API), with a scripted model and a clock
+the test moves (`h.tick(ms)` runs the cron). `runScenarios` runs named scenarios on fresh harnesses;
+`runEvals` is a skeleton for grading answers from a real model.
 
 ```
 npm run build        # dist/ and migrations/

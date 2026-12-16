@@ -1,26 +1,21 @@
 import { DurableObject } from "cloudflare:workers";
-import { DiscordGateway } from "../../channels/discord/gateway.js";
-import { DiscordChat, DiscordRest } from "../../channels/discord/rest.js";
-import { DiscordRouter } from "../../channels/discord/router.js";
-import { claude, type ClaudeOptions } from "../../model/anthropic.js";
-import type { ModelClient } from "../../model/types.js";
-import type { ChatConnection, Tracer } from "../../ports.js";
+import type { ModelClient } from "../../models/types.js";
+import type { ChatConnection, Secrets, Tracer } from "../../ports.js";
+import type { Channel, ChannelSession } from "../../runtime/channel.js";
 import type { Agent } from "../../runtime/define.js";
 import type { Job } from "../../runtime/jobs.js";
 import { createRuntime, type Runtime } from "../../runtime/runtime.js";
 import { pgSource } from "../shared/pg.js";
 import { bindingServices, d1Store, durableKeyValue } from "./adapters.js";
-import { hostConfig, type CloudflareBindings, type HostConfig } from "./config.js";
+import { hostConfig, type CloudflareBindings } from "./config.js";
 
 export interface CreateWorkerOptions {
+  /** The chat platform the agent answers on. */
+  channel: Channel;
+  /** The model; `secrets` reads the Worker's own secrets, such as an API key. */
+  model: (secrets: Secrets) => ModelClient;
   bindings?: CloudflareBindings;
-  /** Claude settings; the API key always comes from the configured secret. */
-  claude?: Omit<ClaudeOptions, "apiKey">;
-  /** Replaces the Claude client, for another provider or for tests. */
-  model?: (config: HostConfig) => ModelClient;
   tracer?: Tracer;
-  /** Overrides the Discord API base URL, for tests. */
-  discordApi?: string;
   log?: (line: string) => void;
 }
 
@@ -33,22 +28,20 @@ export interface AgentWorker {
 }
 
 /**
- * Builds the Worker for one agent: a gateway Durable Object that keeps the Discord socket and
+ * Builds the Worker for one agent: a gateway Durable Object that keeps the channel's socket and
  * enqueues jobs, a queue consumer that runs the agent loop, and a cron that ticks schedules,
  * expiries and the audit purge.
  */
-export function createWorker(agent: Agent, options: CreateWorkerOptions = {}): AgentWorker {
+export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentWorker {
   const log = options.log ?? ((line: string) => console.log(`${agent.name}: ${line}`));
   let cached: { env: unknown; runtime: Runtime } | undefined;
 
   function runtimeFor(env: unknown): Runtime {
     if (cached && cached.env === env) return cached.runtime;
     const config = hostConfig(env, options.bindings);
-    const rest = new DiscordRest({ token: config.discordToken, ...(options.discordApi ? { api: options.discordApi } : {}) });
-    let botId: Promise<string> | undefined;
     const runtime = createRuntime(agent, {
-      model: options.model?.(config) ?? claude({ ...options.claude, apiKey: config.anthropicKey }),
-      chat: new DiscordChat(rest, () => (botId ??= rest.me().then((me) => me.id))),
+      model: options.model(config.hostSecrets),
+      chat: options.channel.chat({ agent, secrets: config.hostSecrets, log }),
       store: d1Store(config.db),
       queue: { enqueue: async (job) => void (await config.queue.send(job)) },
       clock: { now: () => Date.now() },
@@ -69,14 +62,12 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions = {}): A
 
   class Gateway extends DurableObject {
     private socket?: WebSocket;
-    private readonly gateway: DiscordGateway;
+    private readonly session: ChannelSession;
     private chain: Promise<void> = Promise.resolve();
 
     constructor(state: DurableObjectState, env: unknown) {
       super(state, env as never);
       const config = hostConfig(env, options.bindings);
-      const rest = new DiscordRest({ token: config.discordToken, ...(options.discordApi ? { api: options.discordApi } : {}) });
-      const router = new DiscordRouter(agent, rest, () => this.gateway.botId, log);
       const connection: ChatConnection = {
         open: (url) => this.open(url),
         send: (data) => this.socket?.send(data),
@@ -89,15 +80,12 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions = {}): A
         now: () => Date.now(),
         storage: durableKeyValue(state.storage),
       };
-      this.gateway = new DiscordGateway({
-        token: config.discordToken,
-        connection,
-        gatewayUrl: async () => (await rest.gatewayUrl()).url,
+      this.session = options.channel.session({
+        agent,
+        secrets: config.hostSecrets,
         log,
-        onDispatch: async (type, data) => {
-          const job = await router.route(type, data);
-          if (job) await config.queue.send(job);
-        },
+        connection,
+        enqueue: async (job) => void (await config.queue.send(job)),
       });
     }
 
@@ -112,26 +100,30 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions = {}): A
       socket.accept();
       this.socket = socket;
       socket.addEventListener("message", (event) => {
-        if (this.socket === socket && typeof event.data === "string") this.serial(() => this.gateway.onMessage(event.data as string));
+        if (this.socket === socket && typeof event.data === "string") this.serial(() => this.session.onMessage(event.data as string));
       });
       socket.addEventListener("close", (event) => {
         if (this.socket !== socket) return;
         this.socket = undefined;
-        this.serial(() => this.gateway.onClose(event.code, event.reason));
+        this.serial(() => this.session.onClose(event.code, event.reason));
       });
+    }
+
+    private forgetLostSocket(): void {
+      if (!this.socket && (this.session.status === "ready" || this.session.status === "connecting")) this.session.reset();
     }
 
     override async fetch(request: Request): Promise<Response> {
       if (new URL(request.url).pathname === "/ensure") {
-        if (!this.socket && (this.gateway.status === "ready" || this.gateway.status === "connecting")) this.gateway.reset();
-        await this.gateway.ensure();
+        this.forgetLostSocket();
+        await this.session.ensure();
       }
-      return Response.json({ status: this.gateway.status, failure: this.gateway.failure ?? null, connected: Boolean(this.socket) });
+      return Response.json({ status: this.session.status, failure: this.session.failure ?? null, connected: Boolean(this.socket) });
     }
 
     override async alarm(): Promise<void> {
-      if (!this.socket && (this.gateway.status === "ready" || this.gateway.status === "connecting")) this.gateway.reset();
-      await this.gateway.onAlarm();
+      this.forgetLostSocket();
+      await this.session.onAlarm();
     }
   }
 

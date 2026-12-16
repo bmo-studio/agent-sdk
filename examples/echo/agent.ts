@@ -35,7 +35,7 @@ export const echoAgent = defineAgent({
   name: "echo",
   prompt: "You are Echo, a test agent. Use the echo tool to repeat what you are asked to repeat.",
   access: {
-    guild: "100000000000000001",
+    workspace: "100000000000000001",
     channels: ["100000000000000002"],
     roles: ["100000000000000003"],
   },

@@ -9,10 +9,6 @@ export interface CloudflareBindings {
   queue?: string;
   /** Durable Object namespace of the gateway ("GATEWAY"). */
   gateway?: string;
-  /** Secret holding the Discord bot token ("DISCORD_BOT_TOKEN"). */
-  discordToken?: string;
-  /** Secret holding the Anthropic API key ("ANTHROPIC_API_KEY"). */
-  anthropicKey?: string;
   /** SqlSource name -> Hyperdrive binding name. */
   sources?: Record<string, string>;
   /** Services name -> service binding or Durable Object (Container) namespace binding name. */
@@ -25,8 +21,8 @@ type ServiceBinding = Fetcher | DurableObjectNamespace;
 
 /** Everything the host takes from the environment, read once, in one typed object. */
 export interface HostConfig {
-  discordToken: string;
-  anthropicKey: string;
+  /** Every string variable and secret of the environment, for the channel and model only. */
+  hostSecrets: Secrets;
   db: D1Database;
   queue: Queue<Job>;
   gateway: DurableObjectNamespace;
@@ -51,9 +47,9 @@ export function hostConfig(env: unknown, names: CloudflareBindings = {}): HostCo
   for (const [name, bindingName] of Object.entries(names.services ?? {})) services[name] = binding<ServiceBinding>(e, bindingName, "service");
   const secrets: Record<string, string> = {};
   for (const name of names.secrets ?? []) secrets[name] = binding<string>(e, name, "secret");
+  const strings = Object.fromEntries(Object.entries(e).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   return {
-    discordToken: binding<string>(e, names.discordToken ?? "DISCORD_BOT_TOKEN", "secret"),
-    anthropicKey: binding<string>(e, names.anthropicKey ?? "ANTHROPIC_API_KEY", "secret"),
+    hostSecrets: secretsFrom(strings),
     db: binding<D1Database>(e, names.db ?? "DB", "D1"),
     queue: binding<Queue<Job>>(e, names.queue ?? "JOBS", "queue"),
     gateway: binding<DurableObjectNamespace>(e, names.gateway ?? "GATEWAY", "Durable Object"),

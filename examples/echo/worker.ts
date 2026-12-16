@@ -1,9 +1,12 @@
+import { discordChannel } from "../../src/channels/discord/index.js";
 import { createWorker, McpContainer } from "../../src/hosts/cloudflare/index.js";
+import { claude } from "../../src/models/claude/index.js";
 import type { Job } from "../../src/index.js";
 import { echoAgent } from "./agent.js";
 
 const worker = createWorker(echoAgent, {
-  claude: { model: "claude-opus-5-5", effort: "medium" },
+  channel: discordChannel({ tokenSecret: "DISCORD_BOT_TOKEN" }),
+  model: (secrets) => claude({ apiKey: secrets.require("ANTHROPIC_API_KEY"), model: "claude-opus-5-5", effort: "medium" }),
   bindings: {
     // Uncomment with the matching wrangler.jsonc sections:
     // sources: { app: "APP_DB" },

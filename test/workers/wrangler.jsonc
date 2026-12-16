@@ -10,5 +10,5 @@
   },
   "durable_objects": { "bindings": [{ "name": "GATEWAY", "class_name": "Gateway" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway"] }],
-  "vars": { "DISCORD_BOT_TOKEN": "test-token", "ANTHROPIC_API_KEY": "test-key" }
+  "vars": { "DISCORD_BOT_TOKEN": "test-token" }
 }

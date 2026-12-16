@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claude } from "../src/index.js";
+import { claude } from "../src/models/claude/index.js";
 
 function sse(events: Record<string, unknown>[]): Response {
   const body = events.map((e) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`).join("");

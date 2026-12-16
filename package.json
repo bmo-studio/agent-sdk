@@ -1,7 +1,7 @@
 {
   "name": "@bmo-studio/agent-sdk",
   "version": "0.1.0",
-  "description": "A secure-by-default SDK for always-on chat agents, with a Cloudflare host.",
+  "description": "A secure-by-default SDK for always-on chat agents, with pluggable channels, models and hosts.",
   "keywords": [
     "agent",
     "chatbot",
@@ -25,7 +25,15 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./cloudflare": {
+    "./channels/discord": {
+      "types": "./dist/channels/discord/index.d.ts",
+      "import": "./dist/channels/discord/index.js"
+    },
+    "./models/claude": {
+      "types": "./dist/models/claude/index.d.ts",
+      "import": "./dist/models/claude/index.js"
+    },
+    "./hosts/cloudflare": {
       "types": "./dist/hosts/cloudflare/index.d.ts",
       "import": "./dist/hosts/cloudflare/index.js"
     },

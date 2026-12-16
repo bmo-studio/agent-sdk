@@ -4,6 +4,5 @@ declare namespace Cloudflare {
     JOBS: Queue;
     GATEWAY: DurableObjectNamespace;
     DISCORD_BOT_TOKEN: string;
-    ANTHROPIC_API_KEY: string;
   }
 }

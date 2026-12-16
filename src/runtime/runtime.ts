@@ -1,4 +1,4 @@
-import type { ModelClient, ModelMessage, UserPart } from "../model/types.js";
+import type { ModelClient, ModelMessage, UserPart } from "../models/types.js";
 import { noopTracer, type JobQueue, type Scheduler, type Secrets, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
 import { AgentStore, type AuditKind, type Confirmation } from "../store-sql/index.js";
 import type { ChatApi } from "./chat.js";
@@ -126,8 +126,8 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
   }
 
-  function allowed(guildId: string | undefined, channelId: string | undefined, roles: string[]): string | undefined {
-    if (guildId !== agent.access.guild) return "guild";
+  function allowed(workspaceId: string | undefined, channelId: string | undefined, roles: string[]): string | undefined {
+    if (workspaceId !== agent.access.workspace) return "workspace";
     if (channelId !== undefined && !agent.access.channels.includes(channelId)) return "channel";
     if (!roles.some((role) => agent.access.roles.includes(role))) return "role";
     return undefined;
@@ -235,7 +235,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   }
 
   async function onMessage(message: ChatMessage): Promise<void> {
-    const refused = allowed(message.guildId, message.homeChannelId, message.roles);
+    const refused = allowed(message.workspaceId, message.homeChannelId, message.roles);
     if (refused) {
       log(`refused ${message.author.id} in ${message.channelId}: ${refused}`);
       await audit("refusal", message.author.id, message.channelId, { reason: refused, message: message.id });
@@ -288,7 +288,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   async function onClick(click: ButtonClick): Promise<void> {
     const [prefix, action, id] = click.customId.split(":");
     if (prefix !== BUTTON_PREFIX || !id || (action !== "confirm" && action !== "cancel")) return;
-    const refused = allowed(click.guildId, undefined, click.roles);
+    const refused = allowed(click.workspaceId, undefined, click.roles);
     const confirmation = refused ? undefined : await store.getConfirmation(id);
     if (refused || !confirmation) {
       await audit("refusal", click.user.id, click.channelId, { reason: refused ?? "unknown confirmation", confirmation: id });

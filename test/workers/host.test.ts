@@ -10,7 +10,7 @@ let gatewayFrames: Record<string, unknown>[];
 let serverSocket: WebSocket | undefined;
 
 beforeEach(() => {
-  discord = new FakeDiscord(echoAgent.access.guild);
+  discord = new FakeDiscord(echoAgent.access.workspace);
   for (const id of echoAgent.access.channels) discord.addChannel(id);
   gatewayFrames = [];
   serverSocket = undefined;
@@ -72,7 +72,7 @@ describe("the Cloudflare host", () => {
       message: {
         id: message.id,
         channelId: message.channel_id,
-        guildId: echoAgent.access.guild,
+        workspaceId: echoAgent.access.workspace,
         homeChannelId: message.channel_id,
         inThread: false,
         author: { id: message.author!.id, name: "staff" },

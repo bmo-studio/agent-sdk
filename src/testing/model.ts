@@ -1,4 +1,4 @@
-import type { AssistantPart, ModelClient, ModelRequest, ModelResponse } from "../model/types.js";
+import type { AssistantPart, ModelClient, ModelRequest, ModelResponse } from "../models/types.js";
 
 export type ScriptStep = ModelResponse | ((request: ModelRequest) => ModelResponse | Promise<ModelResponse>);
 

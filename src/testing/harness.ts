@@ -2,7 +2,7 @@ import { DiscordGateway } from "../channels/discord/gateway.js";
 import type { DiscordMessage, DiscordUser } from "../channels/discord/messages.js";
 import { DiscordChat, DiscordRest } from "../channels/discord/rest.js";
 import { DiscordRouter } from "../channels/discord/router.js";
-import type { ModelClient } from "../model/types.js";
+import type { ModelClient } from "../models/types.js";
 import { noopTracer, secretsFrom, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
 import type { Agent } from "../runtime/define.js";
 import type { Job } from "../runtime/jobs.js";
@@ -35,7 +35,7 @@ export interface SayOptions {
   mention?: boolean;
   replyTo?: DiscordMessage;
   images?: string[];
-  guild?: string;
+  workspace?: string;
 }
 
 export interface Harness {
@@ -83,7 +83,7 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
   let time = options.now ?? Date.UTC(2026, 0, 1);
   const clock = { now: () => time, advance: (ms: number) => void (time += ms), set: (ms: number) => void (time = ms) };
   const { agent } = options;
-  const discord = new FakeDiscord(agent.access.guild);
+  const discord = new FakeDiscord(agent.access.workspace);
   for (const id of agent.access.channels) discord.addChannel(id);
   const log: string[] = [];
   const jobs: Job[] = [];
@@ -148,10 +148,10 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     },
     async say(text, sayOptions) {
       const channelId = sayOptions.channel ?? agent.access.channels[0]!;
-      if (!discord.channels.has(channelId)) discord.addChannel(channelId, sayOptions.guild ?? agent.access.guild);
+      if (!discord.channels.has(channelId)) discord.addChannel(channelId, sayOptions.workspace ?? agent.access.workspace);
       const mention = sayOptions.mention ?? !sayOptions.replyTo;
       const message = discord.post(channelId, sayOptions.as.user, mention ? `<@${discord.bot.id}> ${text}` : text, {
-        ...(sayOptions.guild ? { guild_id: sayOptions.guild } : {}),
+        ...(sayOptions.workspace ? { guild_id: sayOptions.workspace } : {}),
         member: { roles: sayOptions.as.roles },
         mentions: mention ? [discord.bot] : [],
         attachments: (sayOptions.images ?? []).map((url) => discord.attachment(url)),

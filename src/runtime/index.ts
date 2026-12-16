@@ -1,3 +1,4 @@
+export * from "./channel.js";
 export * from "./chat.js";
 export * from "./define.js";
 export * from "./jobs.js";

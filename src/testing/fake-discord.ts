@@ -43,10 +43,10 @@ export class FakeDiscord {
   /** Set to make the next POST fail with this status. */
   failNext?: { path: RegExp; status: number };
 
-  constructor(readonly guildId: string = nextSnowflake()) {}
+  constructor(readonly workspaceId: string = nextSnowflake()) {}
 
-  addChannel(id: string = nextSnowflake(), guildId = this.guildId): DiscordChannel {
-    const channel = { id, type: 0, guild_id: guildId };
+  addChannel(id: string = nextSnowflake(), workspaceId = this.workspaceId): DiscordChannel {
+    const channel = { id, type: 0, guild_id: workspaceId };
     this.channels.set(id, channel);
     this.messages.set(id, []);
     return channel;

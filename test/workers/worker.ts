@@ -1,3 +1,4 @@
+import { discordChannel } from "../../src/channels/discord/index.js";
 import { createWorker } from "../../src/hosts/cloudflare/index.js";
 import { scriptedModel, reply } from "../../src/testing/kit.js";
 import { echoAgent } from "../../examples/echo/agent.js";
@@ -7,8 +8,8 @@ export const model = scriptedModel();
 model.push(...Array.from({ length: 20 }, () => reply("pong")));
 
 export const worker = createWorker(echoAgent, {
+  channel: discordChannel({ api: "https://discord.test/api/v10" }),
   model: () => model,
-  discordApi: "https://discord.test/api/v10",
   log: () => {},
 });
 
