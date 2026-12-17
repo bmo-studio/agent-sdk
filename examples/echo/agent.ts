@@ -6,7 +6,7 @@ export const echo = defineTool({
   name: "echo",
   description: "Repeats the text back.",
   input: z.object({ text: z.string().max(2000) }),
-  effect: "read",
+  approval: "auto",
   run: async (_ctx, input) => ({ text: input.text }),
 });
 
@@ -14,7 +14,7 @@ export const bigList = defineTool({
   name: "big_list",
   description: "Returns the numbers 1 to n as rows.",
   input: z.object({ n: z.number().int().min(1).max(100_000) }),
-  effect: "read",
+  approval: "auto",
   run: async (_ctx, input) => ({ rows: Array.from({ length: input.n }, (_, i) => ({ n: i + 1, label: `row ${i + 1}` })) }),
 });
 
@@ -22,7 +22,7 @@ export const writeNote = defineTool({
   name: "write_note",
   description: "Saves a note.",
   input: z.object({ text: z.string().min(1).max(500) }),
-  effect: "write",
+  approval: "confirm",
   preview: (input) => `Save the note: ${input.text}`,
   run: async (ctx, input) => {
     notes.push({ text: input.text, by: ctx.asker.id });

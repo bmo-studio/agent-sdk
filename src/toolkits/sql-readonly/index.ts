@@ -87,7 +87,7 @@ export function sqlReadonly(options: SqlReadonlyOptions): Tool {
       options.description ??
       `Runs one read-only PostgreSQL query (SELECT or WITH) on the ${options.source} database and returns up to ${maxRows} rows.`,
     input: z.object({ sql: z.string().min(1).max(20_000).describe("One PostgreSQL SELECT statement.") }),
-    effect: "read",
+    approval: "auto",
     async run(ctx, input) {
       const checked = singleStatement(input.sql);
       if (!checked.ok) throw new Error(checked.error);

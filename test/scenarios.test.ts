@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { echoAgent, notes } from "../examples/echo/agent.js";
+import { echo, echoAgent, notes } from "../examples/echo/agent.js";
 import { defineAgent, defineTool, z } from "../src/index.js";
 import {
   callTool,
@@ -44,6 +44,8 @@ describe("scenarios", () => {
 
     const request = model.requests[0]!;
     expect(request.system).toContain("You are Echo");
+    expect(request.system).toMatch(/do not run when you call them: write_note, schedule_create, schedule_cancel\./);
+    expect(request.system).not.toMatch(/call them:[^.]*\becho\b/);
     const text = JSON.stringify(request.messages);
     expect(text).toContain("please echo hello");
     expect(text).not.toContain("test-token");
@@ -51,6 +53,13 @@ describe("scenarios", () => {
     expect(await kinds()).toEqual(["message", "tool_call", "reply"]);
     const toolRow = (await h.audit()).find((r) => r.kind === "tool_call")!;
     expect(toolRow.data).toMatchObject({ tool: "echo", input: { text: "hello" } });
+  });
+
+  it("leaves the Confirm rule out when every tool runs at once", async () => {
+    await setup(defineAgent({ ...echoAgent, tools: [echo], schedules: undefined }));
+    model.push(reply("ok"));
+    await h.say("hi", { as: h.staff });
+    expect(model.requests[0]!.system).not.toContain("Confirm");
   });
 
   it("tells a tool the thread its answer goes to", async () => {
@@ -62,7 +71,7 @@ describe("scenarios", () => {
           name: "where",
           description: "Says where the answer goes.",
           input: z.object({}),
-          effect: "read",
+          approval: "auto",
           run: async (ctx) => {
             seen.push(ctx.channelId);
             return "ok";
