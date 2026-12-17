@@ -13,6 +13,7 @@ export interface Asker {
 export interface ToolContext {
   agent: string;
   asker: Asker;
+  /** Where the answer goes: the thread the runtime opened or the asker wrote in, else the channel. */
   channelId: string;
   scheduled: boolean;
   sql: SqlSource;

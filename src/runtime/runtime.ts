@@ -175,7 +175,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
     if (tool.effect === "write") return { text: await requestConfirmation(tool, parsed.value, run), isError: false };
     try {
-      const value = await tracer.span(`tool ${name}`, { tool: name }, () => tool.run(toolContext(run.asker, run.channelId, run.scheduled), parsed.value));
+      const value = await tracer.span(`tool ${name}`, { tool: name }, () => tool.run(toolContext(run.asker, run.target, run.scheduled), parsed.value));
       const rendered = renderResult(value, limits);
       await audit("tool_call", run.asker.id, run.channelId, { tool: name, input: parsed.value, truncated: rendered.truncated });
       return { text: rendered.text, isError: false };

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { echoAgent, notes } from "../examples/echo/agent.js";
-import { defineAgent } from "../src/index.js";
+import { defineAgent, defineTool, z } from "../src/index.js";
 import {
   callTool,
   createHarness,
@@ -51,6 +51,32 @@ describe("scenarios", () => {
     expect(await kinds()).toEqual(["message", "tool_call", "reply"]);
     const toolRow = (await h.audit()).find((r) => r.kind === "tool_call")!;
     expect(toolRow.data).toMatchObject({ tool: "echo", input: { text: "hello" } });
+  });
+
+  it("tells a tool the thread its answer goes to", async () => {
+    const seen: string[] = [];
+    const agent = defineAgent({
+      ...echoAgent,
+      tools: [
+        defineTool({
+          name: "where",
+          description: "Says where the answer goes.",
+          input: z.object({}),
+          effect: "read",
+          run: async (ctx) => {
+            seen.push(ctx.channelId);
+            return "ok";
+          },
+        }),
+      ],
+    });
+    await setup(agent);
+    model.push(callTool("where", {}), reply("first"), callTool("where", {}), reply("second"));
+    const question = await h.say("where?", { as: h.staff });
+    const threadId = h.repliesAfter(question)[0]!.channel_id;
+    await h.say("and now?", { as: h.staff, channel: threadId, mention: false });
+    expect(threadId).not.toBe(echoAgent.access.channels[0]);
+    expect(seen).toEqual([threadId, threadId]);
   });
 
   it("follows up in the bot's thread without a mention, with the thread as context", async () => {
