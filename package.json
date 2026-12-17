@@ -1,6 +1,6 @@
 {
   "name": "@bmo-studio/agent-sdk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A secure-by-default SDK for always-on chat agents, with pluggable channels, models and hosts.",
   "keywords": [
     "agent",

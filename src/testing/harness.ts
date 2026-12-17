@@ -139,7 +139,7 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     jobs,
     log,
     clock,
-    staff: user("staff", [agent.access.roles[0]!]),
+    staff: user("staff", agent.access.roles.slice(0, 1)),
     user,
     async start() {
       await gateway.ensure();

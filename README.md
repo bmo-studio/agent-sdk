@@ -50,6 +50,7 @@ export const agent = defineAgent({
   name: "product-manager",
   prompt: "You are the product manager's assistant. Answer from the data; say when you are unsure.",
   // Ids in the channel's own terms: the workspace (a Discord server, a Slack team), channels and roles.
+  // Leave `roles` out (or empty) to let anyone who can post in the listed channels use the agent.
   access: {
     workspace: "123456789012345678",
     channels: ["234567890123456789"],
@@ -232,7 +233,7 @@ Always on; nothing in `defineAgent` turns them off.
 
 | Guardrail | What it does |
 | --- | --- |
-| Access | Before any model call, a message is ignored unless the workspace, the channel (or a thread under it) and one of the member's roles are listed. Refusals are audited. Button clicks need the workspace and a role, and only the original asker can confirm. |
+| Access | Before any model call, a message is ignored unless the workspace and the channel (or a thread under it) are listed and, when `roles` is set, the member has one of them. Refusals are audited. Button clicks need the workspace (and a listed role, when `roles` is set), and only the original asker can confirm. |
 | Limits | `steps` model calls and `maxTokens` tokens (input and output) per question; `questionsPerHour` per asker. |
 | Result size | Every tool result is cut to `resultRows` (200) rows and `resultBytes` (16 KiB) before the model sees it, with a note saying what was cut. |
 | Mentions | Every send and edit pings no one (on Discord, `allowed_mentions: { parse: [] }`), and `@everyone`/`@here` are defused in the text too. |

@@ -127,7 +127,8 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   function allowed(workspaceId: string | undefined, channelId: string | undefined, roles: string[]): string | undefined {
     if (workspaceId !== agent.access.workspace) return "workspace";
     if (channelId !== undefined && !agent.access.channels.includes(channelId)) return "channel";
-    if (!roles.some((role) => agent.access.roles.includes(role))) return "role";
+    const required = agent.access.roles;
+    if (required.length && !roles.some((role) => required.includes(role))) return "role";
     return undefined;
   }
 
