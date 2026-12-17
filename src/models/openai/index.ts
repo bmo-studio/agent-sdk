@@ -1,11 +1,19 @@
-import type { AssistantPart, ModelClient, ModelMessage, ModelRequest, ModelResponse, StopReason } from "../types.js";
+import type {
+  AssistantPart,
+  ModelClient,
+  ModelMessage,
+  ModelRequest,
+  ModelResponse,
+  StopReason,
+} from "../types.js";
 
-export type OpenAiEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+export type OpenAiEffort =
+  "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
 export interface OpenAiOptions {
   apiKey: string;
   model: string;
-  /** Sent as `reasoning_effort`; left out when unset, so the model's own default applies. */
+  /** Sent as `reasoning.effort`; left out when unset, so the model's own default applies. */
   effort?: OpenAiEffort;
   baseURL?: string;
   fetch?: typeof fetch;
@@ -17,70 +25,91 @@ export interface OpenAiOptions {
 
 export const OPENAI_BASE_URL = "https://api.openai.com/v1";
 
-type ChatPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+type InputContent =
+  | { type: "input_text"; text: string }
+  | { type: "input_image"; image_url: string };
 
-type ChatToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+/** One item of the Responses API's `input` (and of a response's `output`, which is replayed as input). */
+export type ResponseItem =
+  | { type: "message"; role: "user"; content: InputContent[] }
+  | {
+      type: "message";
+      role: "assistant";
+      content: { type: "output_text"; text: string }[];
+    }
+  | { type: "function_call"; call_id: string; name: string; arguments: string }
+  | { type: "function_call_output"; call_id: string; output: string }
+  | { type: string; [key: string]: unknown };
 
-export type ChatMessage =
-  | { role: "system"; content: string }
-  | { role: "user"; content: ChatPart[] }
-  | { role: "assistant"; content: string | null; tool_calls?: ChatToolCall[] }
-  | { role: "tool"; tool_call_id: string; content: string };
-
-export interface ChatCompletion {
-  choices: {
-    finish_reason: string | null;
-    message: { content: string | null; refusal?: string | null; tool_calls?: ChatToolCall[] };
-  }[];
-  usage?: { prompt_tokens: number; completion_tokens: number };
+interface OutputItem {
+  type: string;
+  content?: { type: string; text?: string; refusal?: string }[];
+  call_id?: string;
+  name?: string;
+  arguments?: string;
 }
 
-/** Chat Completions wants tool results as `tool` messages right after the call, before the user's next words. */
-export function toChatMessages(system: string, messages: ModelMessage[]): ChatMessage[] {
-  const out: ChatMessage[] = [{ role: "system", content: system }];
+export interface OpenAiResponse {
+  status?: string;
+  incomplete_details?: { reason?: string } | null;
+  output?: OutputItem[];
+  usage?: { input_tokens: number; output_tokens: number };
+}
+
+/**
+ * The history as Responses API input items. An assistant turn with `raw` is replayed as the output
+ * items the API returned, so its reasoning items (with their encrypted content) stay attached to the
+ * function calls they led to.
+ */
+export function toInputItems(messages: ModelMessage[]): ResponseItem[] {
+  const out: ResponseItem[] = [];
   for (const message of messages) {
     if (message.role === "assistant") {
-      const text = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
-      const calls = message.content.flatMap((part): ChatToolCall[] =>
-        part.type === "tool_call"
-          ? [{ id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.input ?? {}) } }]
-          : [],
-      );
-      out.push({ role: "assistant", content: text || (calls.length ? null : ""), ...(calls.length ? { tool_calls: calls } : {}) });
+      if (Array.isArray(message.raw)) {
+        out.push(...(message.raw as ResponseItem[]));
+        continue;
+      }
+      const text = message.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("");
+      if (text)
+        out.push({
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text }],
+        });
+      for (const part of message.content) {
+        if (part.type === "tool_call") {
+          out.push({
+            type: "function_call",
+            call_id: part.id,
+            name: part.name,
+            arguments: JSON.stringify(part.input ?? {}),
+          });
+        }
+      }
       continue;
     }
-    const parts: ChatPart[] = [];
+    const content: InputContent[] = [];
     for (const part of message.content) {
       if (part.type === "tool_result") {
-        out.push({ role: "tool", tool_call_id: part.toolCallId, content: part.isError ? `Error: ${part.content}` : part.content });
+        out.push({
+          type: "function_call_output",
+          call_id: part.toolCallId,
+          output: part.isError ? `Error: ${part.content}` : part.content,
+        });
       } else if (part.type === "text") {
-        parts.push({ type: "text", text: part.text });
+        content.push({ type: "input_text", text: part.text });
       } else {
-        parts.push({ type: "image_url", image_url: { url: part.url } });
+        content.push({ type: "input_image", image_url: part.url });
       }
     }
-    if (parts.length) out.push({ role: "user", content: parts });
+    if (content.length) out.push({ type: "message", role: "user", content });
   }
   return out;
 }
 
-function stopReason(choice: ChatCompletion["choices"][number]): StopReason {
-  if (choice.message.refusal) return "refusal";
-  switch (choice.finish_reason) {
-    case "stop":
-      return choice.message.tool_calls?.length ? "tool_calls" : "end";
-    case "tool_calls":
-      return "tool_calls";
-    case "length":
-      return "max_tokens";
-    case "content_filter":
-      return "refusal";
-    default:
-      return "other";
-  }
-}
-
-function parseArguments(text: string): unknown {
+function parseArguments(text: string | undefined): unknown {
   try {
     return JSON.parse(text || "{}");
   } catch {
@@ -88,25 +117,65 @@ function parseArguments(text: string): unknown {
   }
 }
 
-export function fromChatCompletion(completion: ChatCompletion): ModelResponse {
-  const choice = completion.choices[0];
-  if (!choice) throw new Error("OpenAI returned no choices");
+function stopReason(
+  response: OpenAiResponse,
+  content: AssistantPart[],
+  refused: boolean,
+): StopReason {
+  if (refused) return "refusal";
+  if (response.status === "incomplete") {
+    const reason = response.incomplete_details?.reason;
+    if (reason === "max_output_tokens") return "max_tokens";
+    if (reason === "content_filter") return "refusal";
+    return "other";
+  }
+  if (content.some((part) => part.type === "tool_call")) return "tool_calls";
+  return response.status === "completed" || response.status === undefined
+    ? "end"
+    : "other";
+}
+
+export function fromResponse(response: OpenAiResponse): ModelResponse {
+  const output = response.output ?? [];
   const content: AssistantPart[] = [];
-  if (choice.message.content) content.push({ type: "text", text: choice.message.content });
-  for (const call of choice.message.tool_calls ?? []) {
-    content.push({ type: "tool_call", id: call.id, name: call.function.name, input: parseArguments(call.function.arguments) });
+  let refused = false;
+  for (const item of output) {
+    if (item.type === "message") {
+      for (const part of item.content ?? []) {
+        if (part.type === "output_text" && part.text)
+          content.push({ type: "text", text: part.text });
+        if (part.type === "refusal") refused = true;
+      }
+    } else if (item.type === "function_call" && item.call_id && item.name) {
+      content.push({
+        type: "tool_call",
+        id: item.call_id,
+        name: item.name,
+        input: parseArguments(item.arguments),
+      });
+    }
   }
   return {
     content,
-    stop: stopReason(choice),
-    usage: { inputTokens: completion.usage?.prompt_tokens ?? 0, outputTokens: completion.usage?.completion_tokens ?? 0 },
+    raw: output,
+    stop: stopReason(response, content, refused),
+    usage: {
+      inputTokens: response.usage?.input_tokens ?? 0,
+      outputTokens: response.usage?.output_tokens ?? 0,
+    },
   };
 }
 
-/** An OpenAI model behind the `ModelClient` interface, over the Chat Completions API with `fetch`. */
+/**
+ * An OpenAI model behind the `ModelClient` interface, over the Responses API with `fetch`. Nothing
+ * is stored at OpenAI (`store: false`); reasoning comes back encrypted and is replayed with the
+ * history, which reasoning models need to use tools.
+ */
 export function openai(options: OpenAiOptions): ModelClient {
-  const doFetch = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
-  const url = `${(options.baseURL ?? OPENAI_BASE_URL).replace(/\/+$/, "")}/chat/completions`;
+  const doFetch =
+    options.fetch ??
+    ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+  const url = `${(options.baseURL ?? OPENAI_BASE_URL).replace(/\/+$/, "")}/responses`;
   const retries = options.retries ?? 2;
   const delay = options.retryDelayMs ?? 1000;
 
@@ -115,14 +184,19 @@ export function openai(options: OpenAiOptions): ModelClient {
     async complete(request: ModelRequest): Promise<ModelResponse> {
       const body = JSON.stringify({
         model: options.model,
-        messages: toChatMessages(request.system, request.messages),
-        max_completion_tokens: request.maxTokens,
-        ...(options.effort ? { reasoning_effort: options.effort } : {}),
+        instructions: request.system,
+        input: toInputItems(request.messages),
+        max_output_tokens: request.maxTokens,
+        store: false,
+        include: ["reasoning.encrypted_content"],
+        ...(options.effort ? { reasoning: { effort: options.effort } } : {}),
         ...(request.tools.length
           ? {
               tools: request.tools.map((tool) => ({
                 type: "function",
-                function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.inputSchema,
               })),
             }
           : {}),
@@ -130,17 +204,23 @@ export function openai(options: OpenAiOptions): ModelClient {
       for (let attempt = 0; ; attempt++) {
         const response = await doFetch(url, {
           method: "POST",
-          headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" },
+          headers: {
+            authorization: `Bearer ${options.apiKey}`,
+            "content-type": "application/json",
+          },
           body,
         });
-        if (response.ok) return fromChatCompletion((await response.json()) as ChatCompletion);
+        if (response.ok)
+          return fromResponse((await response.json()) as OpenAiResponse);
         const retryable = response.status === 429 || response.status >= 500;
         if (!retryable || attempt >= retries) {
           const detail = (await response.text()).slice(0, 500);
           throw new Error(`OpenAI ${response.status}: ${detail}`);
         }
         await response.body?.cancel();
-        await new Promise((resolve) => setTimeout(resolve, delay * 2 ** attempt));
+        await new Promise((resolve) =>
+          setTimeout(resolve, delay * 2 ** attempt),
+        );
       }
     },
   };
