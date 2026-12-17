@@ -34,7 +34,7 @@ describe("defineAgent and defineTool", () => {
       name: "t",
       description: "d",
       input: z.object({ a: z.number().int(), b: z.string().optional() }),
-      effect: "read",
+      approval: "auto",
       run: async (_ctx, input) => input.a,
     });
     expect(tool.inputSchema).toMatchObject({ type: "object", properties: { a: { type: "integer" } }, required: ["a"] });

@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { JsonSchema } from "../models/types.js";
 import type { Scheduler, Secrets, Services, SqlSource, Tracer } from "../ports.js";
 
-export type Effect = "read" | "write";
+/** `confirm` posts a preview with Confirm and Cancel and runs only when the asker confirms; `auto` runs at once. */
+export type Approval = "auto" | "confirm";
 
 export interface Asker {
   id: string;
@@ -31,10 +32,10 @@ export interface Tool {
   name: string;
   description: string;
   inputSchema: JsonSchema;
-  effect: Effect;
+  approval: Approval;
   parse(input: unknown): ParseResult;
   run(ctx: ToolContext, input: unknown): Promise<unknown>;
-  /** A one-line preview of a write, shown above Confirm and Cancel. */
+  /** A one-line preview of a `confirm` tool call, shown above Confirm and Cancel. */
   preview?(input: unknown): string;
 }
 
@@ -54,7 +55,7 @@ export interface ToolDefinition<Schema extends z.ZodType> {
   name: string;
   description: string;
   input: Schema;
-  effect: Effect;
+  approval: Approval;
   run(ctx: ToolContext, input: z.output<Schema>): Promise<unknown>;
   preview?(input: z.output<Schema>): string;
 }
@@ -76,7 +77,7 @@ export function defineTool<Schema extends z.ZodType>(definition: ToolDefinition<
     name: definition.name,
     description: definition.description,
     inputSchema,
-    effect: definition.effect,
+    approval: definition.approval,
     parse(input) {
       const result = definition.input.safeParse(input);
       return result.success ? { ok: true, value: result.data } : { ok: false, error: z.prettifyError(result.error) };
@@ -110,7 +111,7 @@ export interface AgentDefinition {
   tools: Array<Tool | Toolkit>;
   policy: {
     limits: AgentLimits;
-    /** Minutes a write waits for Confirm. Default 15. */
+    /** Minutes a `confirm` tool call waits for Confirm. Default 15. */
     confirmMinutes?: number;
   };
   schedules?: { enabled: boolean; tools: string[] };
