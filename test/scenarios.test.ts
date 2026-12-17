@@ -298,28 +298,6 @@ describe("scenarios", () => {
     expect(h.repliesAfter(question)[0]?.content).toContain("@​everyone");
   });
 
-  it("scrubs personal data from replies", async () => {
-    model.push(
-      reply(
-        [
-          "Email: jane.doe@example.com",
-          "Phone: +84 912 345 678",
-          "UUID: 123e4567-e89b-12d3-a456-426614174000",
-          "Hex: 5f2b9c1e8a7d6f4b3c2a1e0d9f8b7a6c",
-          "Link: https://bucket.s3.amazonaws.com/f.pdf?X-Amz-Signature=abc123&X-Amz-Expires=60",
-          "At: 10.776889, 106.700806",
-          "Normal: https://example.com/page and order 42",
-        ].join("\n"),
-      ),
-    );
-    const question = await h.say("show me", { as: h.staff });
-    const text = h.repliesAfter(question)[0]!.content!;
-    expect(text).not.toMatch(/jane\.doe|912 345|123e4567|5f2b9c1e|X-Amz-Signature|106\.700806/);
-    expect(text).toContain("[email removed]");
-    expect(text).toContain("https://example.com/page and order 42");
-    expect((await h.audit()).at(-1)?.data.text).not.toContain("jane.doe");
-  });
-
   it("deduplicates a redelivered message", async () => {
     model.push(reply("once"));
     const question = await h.say("hello", { as: h.staff });

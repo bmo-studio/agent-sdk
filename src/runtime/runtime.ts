@@ -5,7 +5,6 @@ import type { ChatApi } from "./chat.js";
 import type { Agent, Asker, Tool, ToolContext } from "./define.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
 import { SCHEDULE_TOOL_NAMES, scheduleTools } from "./schedules.js";
-import { createScrubber } from "./scrub.js";
 import { chunks, defuseMentions, randomId, threadName } from "./text.js";
 import { DEFAULT_RESULT_LIMITS, renderResult, type ResultLimits } from "./truncate.js";
 
@@ -63,7 +62,6 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   const store = new AgentStore(deps.store, agent.name);
   const tracer = deps.tracer ?? noopTracer;
   const log = deps.log ?? (() => {});
-  const scrub = createScrubber(agent.policy.scrub?.patterns);
   const limits: ResultLimits = {
     rows: agent.policy.limits.resultRows ?? DEFAULT_RESULT_LIMITS.rows,
     bytes: agent.policy.limits.resultBytes ?? DEFAULT_RESULT_LIMITS.bytes,
@@ -120,7 +118,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   }
 
   async function say(channelId: string, text: string, replyTo?: string): Promise<void> {
-    const safe = defuseMentions(scrub(text));
+    const safe = defuseMentions(text);
     for (const [index, part] of chunks(safe, deps.chat.maxLength).entries()) {
       await deps.chat.send(channelId, part, index === 0 && replyTo ? { replyTo } : {});
     }
@@ -136,7 +134,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   async function requestConfirmation(tool: Tool, input: unknown, run: RunInput): Promise<string> {
     const id = randomId();
     const minutes = agent.policy.confirmMinutes ?? DEFAULT_CONFIRM_MINUTES;
-    const preview = scrub(tool.preview?.(input) ?? `${tool.name} ${JSON.stringify(input)}`).slice(0, 1500);
+    const preview = (tool.preview?.(input) ?? `${tool.name} ${JSON.stringify(input)}`).slice(0, 1500);
     await store.createConfirmation({
       id,
       askerId: run.asker.id,
@@ -270,7 +268,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     try {
       const answer = await loop({ asker: message.author, channelId: message.channelId, target, ...(replyTo ? { replyTo } : {}), content, tools: all, scheduled: false });
       await say(target, answer, replyTo);
-      await audit("reply", message.author.id, target, { message: message.id, text: scrub(answer).slice(0, 4000) });
+      await audit("reply", message.author.id, target, { message: message.id, text: answer.slice(0, 4000) });
     } catch (error) {
       log(`answer failed: ${String(error)}`);
       await audit("error", message.author.id, target, { message: message.id, error: String(error) });
@@ -281,7 +279,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   async function finishConfirmation(confirmation: Confirmation, text: string): Promise<void> {
     if (!confirmation.messageId) return;
     await deps.chat
-      .edit(confirmation.channelId, confirmation.messageId, defuseMentions(scrub(`${confirmation.preview}\n${text}`)).slice(0, deps.chat.maxLength), { buttons: [] })
+      .edit(confirmation.channelId, confirmation.messageId, defuseMentions(`${confirmation.preview}\n${text}`).slice(0, deps.chat.maxLength), { buttons: [] })
       .catch((error: unknown) => log(`edit failed: ${String(error)}`));
   }
 
@@ -334,7 +332,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     await audit("tool_call", asker.id, confirmation.channelId, { tool: confirmation.tool, input: confirmation.input, confirmation: id, status });
     await finishConfirmation(confirmation, status === "done" ? `Confirmed by ${click.user.name}; done.` : `Confirmed by ${click.user.name}; failed.`);
     await say(confirmation.channelId, text);
-    await audit("reply", asker.id, confirmation.channelId, { confirmation: id, text: scrub(text).slice(0, 4000) });
+    await audit("reply", asker.id, confirmation.channelId, { confirmation: id, text: text.slice(0, 4000) });
   }
 
   async function onSchedule(scheduleId: string): Promise<void> {
@@ -354,7 +352,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     try {
       const answer = await loop({ asker: creator, channelId: schedule.channelId, target: schedule.channelId, content, tools: runTools, scheduled: true });
       await say(schedule.channelId, answer);
-      await audit("reply", creator.id, schedule.channelId, { schedule: schedule.id, text: scrub(answer).slice(0, 4000) });
+      await audit("reply", creator.id, schedule.channelId, { schedule: schedule.id, text: answer.slice(0, 4000) });
     } catch (error) {
       await audit("error", creator.id, schedule.channelId, { schedule: schedule.id, error: String(error) });
     }
