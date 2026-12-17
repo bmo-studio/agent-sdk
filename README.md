@@ -95,6 +95,8 @@ import { discordChannel } from "@bmo-studio/agent-sdk/channels/discord";
 import { createWorker, McpContainer } from "@bmo-studio/agent-sdk/hosts/cloudflare";
 import { agent } from "./agent";
 
+export { ContainerProxy } from "@bmo-studio/agent-sdk/hosts/cloudflare"; // required with an McpContainer
+
 const worker = createWorker(agent, {
   channel: discordChannel({ tokenSecret: "DISCORD_BOT_TOKEN" }),
   model: { provider: "claude", effort: "medium" }, // or set the MODEL_* vars; see Models
@@ -161,7 +163,9 @@ model can read any of the Worker's secrets; tools get only `bindings.secrets`.
   purges audit rows older than `retentionDays`.
 - **D1** is the `SqlStore` (`wrangler d1 migrations apply`; the runtime also applies the schema on
   first use). **Hyperdrive** connections are opened with `pg`. **Containers** run MCP servers through
-  `McpContainer`, with internet off except `allowedHosts` and no route other than the binding.
+  `McpContainer`, with internet off except `allowedHosts` and no route other than the binding. The Worker must
+  export `ContainerProxy` (re-exported from `hosts/cloudflare`): `allowedHosts` routes the container's outbound
+  traffic through it, and without it every container start fails.
 - The Worker's own `fetch` answers only `/health`.
 
 ### Discord channel
@@ -206,11 +210,15 @@ provider can be built directly: `claude({ apiKey, model?, effort? })` or `openai
 system prompt and tools, and streaming. Server-side refusal fallbacks (`fallbacks: "default"`) are on;
 pass `fallbacks: false` to turn them off.
 
-**OpenAI** (`models/openai`): `openai()` calls the Chat Completions API with `fetch`, so it adds no
-dependency. It sends tools as functions, tool results as `tool` messages before the user's next words
-(an error result is prefixed `Error: `), images as `image_url`, `max_completion_tokens` and
-`reasoning_effort`. A refusal or `content_filter` stops as `refusal`, `length` as `max_tokens`. A 429
-or 5xx is retried twice, after 1 s and 2 s (`retries`, `retryDelayMs`).
+**OpenAI** (`models/openai`): `openai()` calls the Responses API with `fetch`, so it adds no dependency.
+Reasoning models refuse function tools with `reasoning_effort` on Chat Completions, so this is the API that
+lets them use tools. It sends `instructions`, tools as functions, tool results as `function_call_output`
+items before the user's next words (an error result is prefixed `Error: `), images as `input_image`,
+`max_output_tokens` and `reasoning.effort`. Nothing is stored at OpenAI (`store: false`): reasoning comes
+back encrypted (`include: ["reasoning.encrypted_content"]`) and each response's output items are replayed
+with the history, so tool calls keep the reasoning that led to them. A refusal or `content_filter` stops as
+`refusal`, `max_output_tokens` as `max_tokens`. A 429 or 5xx is retried twice, after 1 s and 2 s
+(`retries`, `retryDelayMs`).
 
 ## Adding a channel, model or host
 

@@ -57,10 +57,21 @@ export class McpClient {
       "mcp-protocol-version": MCP_PROTOCOL_VERSION,
     };
     if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
-    return this.services.fetch(this.service, new Request(`http://${this.service}${this.path}`, { method: "POST", headers, body: JSON.stringify(body) }));
+    return this.services.fetch(
+      this.service,
+      new Request(`http://${this.service}${this.path}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      }),
+    );
   }
 
-  private async rpc(method: string, params: unknown, retried = false): Promise<unknown> {
+  private async rpc(
+    method: string,
+    params: unknown,
+    retried = false,
+  ): Promise<unknown> {
     if (method !== "initialize") await this.initialize();
     const id = this.nextId++;
     const response = await this.post({ jsonrpc: "2.0", id, method, params });
@@ -69,14 +80,30 @@ export class McpClient {
       this.initialized = undefined;
       return this.rpc(method, params, true);
     }
-    if (!response.ok) throw new McpError(`MCP ${method}: HTTP ${response.status}`);
-    if (method === "initialize") this.sessionId = response.headers.get("mcp-session-id") ?? undefined;
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => ""))
+        .trim()
+        .slice(0, 500);
+      throw new McpError(
+        `MCP ${method}: HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
+      );
+    }
+    if (method === "initialize")
+      this.sessionId = response.headers.get("mcp-session-id") ?? undefined;
     const type = response.headers.get("content-type") ?? "";
     const text = await response.text();
-    const messages = type.includes("text/event-stream") ? parseSse(text) : [JSON.parse(text) as unknown];
-    const reply = messages.flat().find((m): m is RpcResponse => typeof m === "object" && m !== null && (m as RpcResponse).id === id);
+    const messages = type.includes("text/event-stream")
+      ? parseSse(text)
+      : [JSON.parse(text) as unknown];
+    const reply = messages
+      .flat()
+      .find(
+        (m): m is RpcResponse =>
+          typeof m === "object" && m !== null && (m as RpcResponse).id === id,
+      );
     if (!reply) throw new McpError(`MCP ${method}: no response`);
-    if (reply.error) throw new McpError(`MCP ${method}: ${reply.error.message}`);
+    if (reply.error)
+      throw new McpError(`MCP ${method}: ${reply.error.message}`);
     return reply.result;
   }
 
@@ -99,7 +126,10 @@ export class McpClient {
     const tools: McpToolInfo[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 50; page++) {
-      const result = (await this.rpc("tools/list", cursor ? { cursor } : {})) as { tools?: McpToolInfo[]; nextCursor?: string };
+      const result = (await this.rpc(
+        "tools/list",
+        cursor ? { cursor } : {},
+      )) as { tools?: McpToolInfo[]; nextCursor?: string };
       tools.push(...(result.tools ?? []));
       cursor = result.nextCursor;
       if (!cursor) break;
@@ -108,7 +138,10 @@ export class McpClient {
   }
 
   async callTool(name: string, args: unknown): Promise<unknown> {
-    const result = (await this.rpc("tools/call", { name, arguments: args ?? {} })) as {
+    const result = (await this.rpc("tools/call", {
+      name,
+      arguments: args ?? {},
+    })) as {
       content?: { type: string; text?: string }[];
       structuredContent?: unknown;
       isError?: boolean;
@@ -151,19 +184,30 @@ function objectCheck(input: unknown): ParseResult {
 export function mcpTools(options: McpToolsOptions): Toolkit {
   const allow = new Set(options.allow);
   const read = new Set(options.read ?? []);
-  for (const name of read) if (!allow.has(name)) throw new Error(`mcpTools: ${name} is in read but not in allow`);
+  for (const name of read)
+    if (!allow.has(name))
+      throw new Error(`mcpTools: ${name} is in read but not in allow`);
   return {
     kind: "toolkit",
     name: `mcp:${options.service}`,
     async load(deps) {
-      const client = new McpClient(deps.services, options.service, options.path);
+      const client = new McpClient(
+        deps.services,
+        options.service,
+        options.path,
+      );
       const listed = await client.listTools();
       const tools: Tool[] = [];
       for (const info of listed) {
         if (!allow.has(info.name)) continue;
-        const name = options.prefix ? `${options.prefix}_${info.name}` : info.name;
+        const name = options.prefix
+          ? `${options.prefix}_${info.name}`
+          : info.name;
         if (!TOOL_NAME.test(name)) continue;
-        const schema = info.inputSchema && info.inputSchema.type === "object" ? info.inputSchema : { type: "object", properties: {} };
+        const schema =
+          info.inputSchema && info.inputSchema.type === "object"
+            ? info.inputSchema
+            : { type: "object", properties: {} };
         tools.push({
           kind: "tool",
           name,
