@@ -85,11 +85,6 @@ export function defineTool<Schema extends z.ZodType>(definition: ToolDefinition<
   };
 }
 
-export interface ScrubPattern {
-  label: string;
-  pattern: RegExp;
-}
-
 export interface AgentLimits {
   /** Model calls per question. */
   steps: number;
@@ -110,7 +105,6 @@ export interface AgentDefinition {
   access: { workspace: string; channels: string[]; roles: string[] };
   tools: Array<Tool | Toolkit>;
   policy: {
-    scrub?: { patterns?: ScrubPattern[] };
     limits: AgentLimits;
     /** Minutes a write waits for Confirm. Default 15. */
     confirmMinutes?: number;

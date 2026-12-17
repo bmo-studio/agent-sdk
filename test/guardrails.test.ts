@@ -1,24 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { echoAgent } from "../examples/echo/agent.js";
-import { chunks, createScrubber, defineAgent, defineTool, renderResult, z } from "../src/index.js";
-
-describe("the scrubber", () => {
-  const scrub = createScrubber([{ label: "student id", pattern: /\bHS\d{6}\b/ }]);
-  it.each([
-    ["mail a.b+c@sub.example.org now", "mail [email removed] now"],
-    ["call +1 (415) 555-0100", "call [phone removed]"],
-    ["call 0912 345 678", "call [phone removed]"],
-    ["id 507f1f77bcf86cd799439011ab", "id [id removed]"],
-    ["uuid 550e8400-e29b-41d4-a716-446655440000", "uuid [uuid removed]"],
-    ["at 21.028511,105.804817", "at [location removed]"],
-    ["see https://cdn.discordapp.com/a/b.png?ex=1&is=2&hm=abc", "see [signed link removed]"],
-    ["student HS123456", "student [student id removed]"],
-    ["revenue was 1,234,567 in 2026", "revenue was 1,234,567 in 2026"],
-    ["a snowflake 1234567890123456789 stays", "a snowflake 1234567890123456789 stays"],
-  ])("%s", (input, output) => {
-    expect(scrub(input)).toBe(output);
-  });
-});
+import { chunks, defineAgent, defineTool, renderResult, z } from "../src/index.js";
 
 describe("result size", () => {
   it("cuts rows and bytes and says so", () => {

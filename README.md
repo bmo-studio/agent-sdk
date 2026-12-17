@@ -66,7 +66,6 @@ export const agent = defineAgent({
     releaseNote,
   ],
   policy: {
-    scrub: { patterns: [{ label: "student id", pattern: /\bHS\d{6}\b/ }] },
     limits: { steps: 8, questionsPerHour: 20, maxTokens: 200_000 },
   },
   schedules: { enabled: true, tools: ["query_app_db", "analytics"] },
@@ -203,7 +202,6 @@ Always on; nothing in `defineAgent` turns them off.
 | Access | Before any model call, a message is ignored unless the workspace, the channel (or a thread under it) and one of the member's roles are listed. Refusals are audited. Button clicks need the workspace and a role, and only the original asker can confirm. |
 | Limits | `steps` model calls and `maxTokens` tokens (input and output) per question; `questionsPerHour` per asker. |
 | Result size | Every tool result is cut to `resultRows` (200) rows and `resultBytes` (16 KiB) before the model sees it, with a note saying what was cut. |
-| Scrubber | Every reply is scrubbed: emails, international and local phone numbers, long hex ids, UUIDs, signed URLs and lat/long pairs, plus the agent's `scrub.patterns`. |
 | Mentions | Every send and edit pings no one (on Discord, `allowed_mentions: { parse: [] }`), and `@everyone`/`@here` are defused in the text too. |
 | Writes | A tool with `effect: "write"` (and MCP tools under `confirm`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
 | Schedules | Off by default. When on, `schedule_create` (itself a confirmed write) makes schedules that use only `schedules.tools`, run at most hourly, expire after 30 days and count against the creator's hourly limit. Scheduled runs get no schedule tools. |
