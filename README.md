@@ -10,7 +10,7 @@ through a small interface, and the package ships one implementation of each:
 | Kind | Interface | Implemented | Import |
 | --- | --- | --- | --- |
 | Channel | `Channel` (inbound session + `ChatApi`) | Discord, over the gateway WebSocket | `@bmo-studio/agent-sdk/channels/discord` |
-| Model | `ModelClient` | Claude | `@bmo-studio/agent-sdk/models/claude` |
+| Model | `ModelClient` | Claude, OpenAI | `@bmo-studio/agent-sdk/models/claude`, `@bmo-studio/agent-sdk/models/openai` |
 | Host (runtime) | the eight ports in `ports.ts` | Cloudflare Workers | `@bmo-studio/agent-sdk/hosts/cloudflare` |
 
 The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/testing`.
@@ -19,7 +19,7 @@ The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/test
 src/
   ports.ts            the eight ports a host implements
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
-  models/             ModelClient, and models/claude
+  models/             ModelClient, modelFromConfig, models/claude and models/openai
   channels/           channels/discord
   hosts/              hosts/cloudflare (and a pg SqlSource shared by hosts)
   toolkits/           sql-readonly, ga4-report, mcp-client
@@ -85,19 +85,18 @@ export const agent = defineAgent({
 
 ## Host it
 
-A host wires an agent to one channel and one model. With the implemented ones (Discord, Claude,
-Cloudflare Workers):
+A host wires an agent to one channel and one model. With the implemented ones (Discord, Claude or
+OpenAI, Cloudflare Workers):
 
 ```ts
 // worker.ts
 import { discordChannel } from "@bmo-studio/agent-sdk/channels/discord";
 import { createWorker, McpContainer } from "@bmo-studio/agent-sdk/hosts/cloudflare";
-import { claude } from "@bmo-studio/agent-sdk/models/claude";
 import { agent } from "./agent";
 
 const worker = createWorker(agent, {
   channel: discordChannel({ tokenSecret: "DISCORD_BOT_TOKEN" }),
-  model: (secrets) => claude({ apiKey: secrets.require("ANTHROPIC_API_KEY"), effort: "medium" }),
+  model: { provider: "claude", effort: "medium" }, // or set the MODEL_* vars; see Models
   bindings: {
     sources: { app: "APP_DB" },          // SqlSource name -> Hyperdrive binding
     services: { gitea: "GITEA_MCP" },    // Services name -> Container (or service) binding
@@ -145,7 +144,7 @@ export default { fetch: worker.fetch, queue: worker.queue, scheduled: worker.sch
 ```
 
 Secrets (`wrangler secret put`): whatever the channel and model read (here `DISCORD_BOT_TOKEN` and
-`ANTHROPIC_API_KEY`), plus those listed in `bindings.secrets` or used by a container. The channel and
+`ANTHROPIC_API_KEY`, the Claude provider's default key secret), plus those listed in `bindings.secrets` or used by a container. The channel and
 model can read any of the Worker's secrets; tools get only `bindings.secrets`.
 `examples/echo/wrangler.jsonc` is the annotated version.
 
@@ -172,11 +171,45 @@ images. Button clicks arrive over the gateway, so leave the application's Intera
 empty. Turn on the Message Content intent and give the bot View Channel, Send Messages, Create Public
 Threads, Send Messages in Threads and Read Message History in the listed channels.
 
-### Claude model
+### Models
 
-`claude()` defaults to `claude-opus-5-5` with adaptive thinking, effort `medium`, prompt caching on the
+A model is chosen by data, so switching provider needs no provider code in the agent. `createWorker`'s
+`model` takes a `ModelConfig`:
+
+| Field | Values |
+|---|---|
+| `provider` | `"claude"` or `"openai"` |
+| `model` | the provider's model id; Claude defaults to `claude-opus-5-5`, OpenAI needs one |
+| `effort` | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` or `"max"`, mapped to the provider's nearest |
+| `apiKeySecret` | the secret holding the key; defaults `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` |
+| `baseURL` | a proxy or compatible endpoint |
+
+The Worker's vars `MODEL_PROVIDER`, `MODEL_NAME`, `MODEL_EFFORT` and `MODEL_API_KEY_SECRET` override
+the config, and leaving `model` out lets them alone choose. When `MODEL_PROVIDER` names another
+provider than the config, only the config's effort carries over. So this deploys on OpenAI with no
+model code at all:
+
+```jsonc
+"vars": { "MODEL_PROVIDER": "openai", "MODEL_NAME": "gpt-6-luna", "MODEL_EFFORT": "medium", "MODEL_API_KEY_SECRET": "OPEN_AI_KEY" }
+```
+
+Effort on OpenAI: `minimal`, `low`, `medium` and `high` pass through as `reasoning_effort`; `xhigh` and
+`max` become `high`. On Claude: `minimal` becomes `low`; the rest pass through. With no effort set,
+Claude uses `medium` and OpenAI sends none, so the model's own default applies.
+
+Other hosts call `modelFromConfig(secrets, config)` from `@bmo-studio/agent-sdk/models`, and either
+provider can be built directly: `claude({ apiKey, model?, effort? })` or `openai({ apiKey, model, effort? })`.
+`createWorker` also still takes a function `(secrets) => ModelClient`, for a client of your own.
+
+**Claude** (`models/claude`): `claude()` defaults to `claude-opus-5-5` with adaptive thinking, effort `medium`, prompt caching on the
 system prompt and tools, and streaming. Server-side refusal fallbacks (`fallbacks: "default"`) are on;
 pass `fallbacks: false` to turn them off.
+
+**OpenAI** (`models/openai`): `openai()` calls the Chat Completions API with `fetch`, so it adds no
+dependency. It sends tools as functions, tool results as `tool` messages before the user's next words
+(an error result is prefixed `Error: `), images as `image_url`, `max_completion_tokens` and
+`reasoning_effort`. A refusal or `content_filter` stops as `refusal`, `length` as `max_tokens`. A 429
+or 5xx is retried twice, after 1 s and 2 s (`retries`, `retryDelayMs`).
 
 ## Adding a channel, model or host
 

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { modelFromConfig, type ModelConfig } from "../../models/index.js";
 import type { ModelClient } from "../../models/types.js";
 import type { ChatConnection, Secrets, Tracer } from "../../ports.js";
 import type { Channel, ChannelSession } from "../../runtime/channel.js";
@@ -12,8 +13,11 @@ import { hostConfig, type CloudflareBindings } from "./config.js";
 export interface CreateWorkerOptions {
   /** The chat platform the agent answers on. */
   channel: Channel;
-  /** The model; `secrets` reads the Worker's own secrets, such as an API key. */
-  model: (secrets: Secrets) => ModelClient;
+  /**
+   * The model: a `ModelConfig` (any `MODEL_*` var overrides it; left out, the vars alone choose), or
+   * a function of the Worker's own secrets that builds a `ModelClient`.
+   */
+  model?: ModelConfig | ((secrets: Secrets) => ModelClient);
   bindings?: CloudflareBindings;
   tracer?: Tracer;
   log?: (line: string) => void;
@@ -40,7 +44,8 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
     if (cached && cached.env === env) return cached.runtime;
     const config = hostConfig(env, options.bindings);
     const runtime = createRuntime(agent, {
-      model: options.model(config.hostSecrets),
+      model:
+        typeof options.model === "function" ? options.model(config.hostSecrets) : modelFromConfig(config.hostSecrets, options.model),
       chat: options.channel.chat({ agent, secrets: config.hostSecrets, log }),
       store: d1Store(config.db),
       queue: { enqueue: async (job) => void (await config.queue.send(job)) },
