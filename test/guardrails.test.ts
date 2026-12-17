@@ -20,7 +20,10 @@ describe("chunks", () => {
 
 describe("defineAgent and defineTool", () => {
   it("validates the definition", () => {
-    expect(() => defineAgent({ ...echoAgent, access: { ...echoAgent.access, roles: [] } })).toThrow(/roles is empty/);
+    expect(() => defineAgent({ ...echoAgent, access: { ...echoAgent.access, channels: [] } })).toThrow(/channels is empty/);
+    expect(() => defineAgent({ ...echoAgent, access: { ...echoAgent.access, roles: ["bad id!"] } })).toThrow(/not an id/);
+    const { roles: _roles, ...open } = echoAgent.access;
+    expect(defineAgent({ ...echoAgent, access: open }).access.roles).toEqual([]);
     expect(() => defineAgent({ ...echoAgent, name: "Bad Name" })).toThrow(/name/);
     expect(() => defineAgent({ ...echoAgent, policy: { limits: { steps: 0, questionsPerHour: 1, maxTokens: 1 } } })).toThrow(/steps/);
     expect(defineAgent({ ...echoAgent, schedules: undefined }).schedules).toEqual({ enabled: false, tools: [] });

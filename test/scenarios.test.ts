@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { echoAgent, notes } from "../examples/echo/agent.js";
+import { defineAgent } from "../src/index.js";
 import {
   callTool,
   createHarness,
@@ -99,6 +100,26 @@ describe("scenarios", () => {
     expect(h.discord.botMessages()).toHaveLength(0);
     const [row] = await h.audit();
     expect(row).toMatchObject({ kind: "refusal", actorId: visitor.user.id, data: { reason: "role" } });
+  });
+
+  it("lets anyone in the listed channels in when no roles are listed, and still checks the channel and the asker", async () => {
+    await setup(defineAgent({ ...echoAgent, access: { workspace: echoAgent.access.workspace, channels: echoAgent.access.channels } }));
+    const anyone = h.user("anyone");
+    model.push(reply("Hi"));
+    const question = await h.say("hello", { as: anyone });
+    expect(h.repliesAfter(question)[0]?.content).toBe("Hi");
+
+    await h.say("hello", { as: anyone, channel: "200000000000000001" });
+    expect((await h.audit()).find((row) => row.kind === "refusal")).toMatchObject({ data: { reason: "channel" } });
+
+    model.push(callTool("write_note", { text: "ship it" }), reply("Please confirm."));
+    const write = await h.say("save a note: ship it", { as: anyone });
+    const [preview] = h.repliesAfter(write);
+    await h.click(preview!.id, "Confirm", h.user("someone else"));
+    expect(notes).toHaveLength(0);
+    expect(h.discord.whispers.at(-1)?.content).toContain("Only anyone");
+    await h.click(preview!.id, "Confirm", anyone);
+    expect(notes).toEqual([{ text: "ship it", by: anyone.user.id }]);
   });
 
   it("refuses a channel that is not listed, and a thread under one", async () => {

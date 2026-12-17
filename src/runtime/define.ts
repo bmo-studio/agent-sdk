@@ -101,8 +101,11 @@ export interface AgentLimits {
 export interface AgentDefinition {
   name: string;
   prompt: string;
-  /** Who may talk to the agent, in the channel's own ids: the workspace (a Discord server, a Slack team), its channels and member roles. */
-  access: { workspace: string; channels: string[]; roles: string[] };
+  /**
+   * Who may talk to the agent, in the channel's own ids: the workspace (a Discord server, a Slack team),
+   * its channels and member roles. Leave `roles` out or empty to let anyone in the listed channels in.
+   */
+  access: { workspace: string; channels: string[]; roles?: string[] };
   tools: Array<Tool | Toolkit>;
   policy: {
     limits: AgentLimits;
@@ -113,8 +116,10 @@ export interface AgentDefinition {
   audit: { retentionDays: number };
 }
 
-export interface Agent extends Readonly<AgentDefinition> {
+export interface Agent extends Readonly<Omit<AgentDefinition, "access">> {
   readonly kind: "agent";
+  /** As defined, with `roles` always present: empty means no role check. */
+  readonly access: { readonly workspace: string; readonly channels: string[]; readonly roles: string[] };
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -126,8 +131,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
   if (!definition.prompt.trim()) problems.push("prompt is empty");
   if (!CHANNEL_ID.test(definition.access.workspace)) problems.push("access.workspace must be an id");
   if (!definition.access.channels.length) problems.push("access.channels is empty");
-  if (!definition.access.roles.length) problems.push("access.roles is empty");
-  for (const id of [...definition.access.channels, ...definition.access.roles]) {
+  for (const id of [...definition.access.channels, ...(definition.access.roles ?? [])]) {
     if (!CHANNEL_ID.test(id)) problems.push(`${id} is not an id`);
   }
   const { limits } = definition.policy;
@@ -145,7 +149,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
   return Object.freeze({
     ...definition,
     kind: "agent" as const,
-    access: Object.freeze({ ...definition.access }),
+    access: Object.freeze({ ...definition.access, roles: [...(definition.access.roles ?? [])] }),
     schedules: definition.schedules ?? { enabled: false, tools: [] },
   });
 }
