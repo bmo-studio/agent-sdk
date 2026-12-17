@@ -1,6 +1,6 @@
 {
   "name": "@bmo-studio/agent-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A secure-by-default SDK for always-on chat agents, with pluggable channels, models and hosts.",
   "keywords": [
     "agent",
@@ -10,6 +10,7 @@
     "durable-objects",
     "mcp",
     "claude",
+    "openai",
     "llm"
   ],
   "license": "MIT",
@@ -29,9 +30,17 @@
       "types": "./dist/channels/discord/index.d.ts",
       "import": "./dist/channels/discord/index.js"
     },
+    "./models": {
+      "types": "./dist/models/index.d.ts",
+      "import": "./dist/models/index.js"
+    },
     "./models/claude": {
       "types": "./dist/models/claude/index.d.ts",
       "import": "./dist/models/claude/index.js"
+    },
+    "./models/openai": {
+      "types": "./dist/models/openai/index.d.ts",
+      "import": "./dist/models/openai/index.js"
     },
     "./hosts/cloudflare": {
       "types": "./dist/hosts/cloudflare/index.d.ts",
