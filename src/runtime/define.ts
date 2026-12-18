@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { JsonSchema } from "../models/types.js";
 import type { Scheduler, Secrets, Services, SqlSource, Tracer } from "../ports.js";
+import { CronError, isTimeZone, parseCron, shortestGapMinutes } from "./cron.js";
 
 /** `confirm` posts a preview with Confirm and Cancel and runs only when the asker confirms; `auto` runs at once. */
 export type Approval = "auto" | "confirm";
@@ -16,6 +17,8 @@ export interface ToolContext {
   asker: Asker;
   /** Where the answer goes: the thread the runtime opened or the asker wrote in, else the channel. */
   channelId: string;
+  /** The listed channel the answer's channel is or sits under. */
+  homeChannelId?: string;
   scheduled: boolean;
   sql: SqlSource;
   services: Services;
@@ -114,8 +117,85 @@ export interface AgentDefinition {
     /** Minutes a `confirm` tool call waits for Confirm. Default 15. */
     confirmMinutes?: number;
   };
-  schedules?: { enabled: boolean; tools: string[] };
+  schedules?: ScheduleSettings;
   audit: { retentionDays: number };
+}
+
+/** A schedule kept in code: the runtime creates, updates and removes it to match on every deploy. */
+export interface ScheduleDefinition {
+  /** Stable key; the schedule's id is `code:<key>`. */
+  key: string;
+  name: string;
+  /** Five-field cron, such as "0 9 * * 1" for Mondays at 09:00. */
+  cron: string;
+  /** IANA zone; defaults to `schedules.timezone`. */
+  timezone?: string;
+  /** A listed channel the runs post in. */
+  channel: string;
+  prompt: string;
+  /** Tools a run may use, from `schedules.tools`. */
+  tools: string[];
+  /** Post nothing when there is nothing to report. Default false. */
+  quiet?: boolean;
+}
+
+export interface ScheduleSettings {
+  enabled: boolean;
+  /** The only tools a scheduled run may use. Runs not made in chat also drop `confirm` tools: nobody is there to click. */
+  tools: string[];
+  /** Offer `schedule_create`, `schedule_list` and `schedule_cancel` in chat. Default true. */
+  chat?: boolean;
+  /** Default zone for cron schedules. Default "UTC". */
+  timezone?: string;
+  /** Shortest gap between runs of an API or code schedule, in minutes. Default 60; chat schedules stay hourly. */
+  minIntervalMinutes?: number;
+  /** Runs per day shared by all API and code schedules (chat runs count against their creator). Default 24. */
+  maxRunsPerDay?: number;
+  /** Schedules kept in code. */
+  definitions?: ScheduleDefinition[];
+}
+
+export const DEFAULT_SCHEDULE_TIMEZONE = "UTC";
+export const DEFAULT_MIN_INTERVAL_MINUTES = 60;
+export const DEFAULT_MAX_RUNS_PER_DAY = 24;
+const SCHEDULE_KEY = /^[a-z0-9][a-z0-9-]{0,47}$/;
+
+function scheduleProblems(definition: AgentDefinition): string[] {
+  const settings = definition.schedules;
+  if (!settings) return [];
+  const problems: string[] = [];
+  const zone = settings.timezone ?? DEFAULT_SCHEDULE_TIMEZONE;
+  if (!isTimeZone(zone)) problems.push(`schedules.timezone ${zone} is not a time zone`);
+  const minInterval = settings.minIntervalMinutes ?? DEFAULT_MIN_INTERVAL_MINUTES;
+  if (!Number.isInteger(minInterval) || minInterval < 1) problems.push("schedules.minIntervalMinutes must be a positive integer");
+  if (settings.maxRunsPerDay !== undefined && (!Number.isInteger(settings.maxRunsPerDay) || settings.maxRunsPerDay < 1)) {
+    problems.push("schedules.maxRunsPerDay must be a positive integer");
+  }
+  const keys = new Set<string>();
+  for (const d of settings.definitions ?? []) {
+    const where = `schedule ${d.key}`;
+    if (!SCHEDULE_KEY.test(d.key)) problems.push(`${where}: key must be lowercase letters, digits and dashes`);
+    if (keys.has(d.key)) problems.push(`${where} is listed twice`);
+    keys.add(d.key);
+    if (!d.name.trim()) problems.push(`${where}: name is empty`);
+    if (!d.prompt.trim()) problems.push(`${where}: prompt is empty`);
+    if (!definition.access.channels.includes(d.channel)) problems.push(`${where}: channel ${d.channel} is not in access.channels`);
+    if (!d.tools.length) problems.push(`${where}: tools is empty`);
+    for (const tool of d.tools) if (!settings.tools.includes(tool)) problems.push(`${where}: tool ${tool} is not in schedules.tools`);
+    const tz = d.timezone ?? zone;
+    if (!isTimeZone(tz)) {
+      problems.push(`${where}: ${tz} is not a time zone`);
+      continue;
+    }
+    try {
+      const gap = shortestGapMinutes(parseCron(d.cron), tz, Date.UTC(2026, 0, 1));
+      if (gap < minInterval) problems.push(`${where}: runs ${gap} minutes apart, under schedules.minIntervalMinutes (${minInterval})`);
+    } catch (error) {
+      if (!(error instanceof CronError)) throw error;
+      problems.push(`${where}: ${error.message}`);
+    }
+  }
+  return problems;
 }
 
 export interface Agent extends Readonly<Omit<AgentDefinition, "access">> {
@@ -147,6 +227,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
     if (names.has(tool.name)) problems.push(`tool ${tool.name} is listed twice`);
     names.add(tool.name);
   }
+  problems.push(...scheduleProblems(definition));
   if (problems.length) throw new Error(`defineAgent(${definition.name}): ${problems.join("; ")}`);
   return Object.freeze({
     ...definition,

@@ -4,5 +4,6 @@ declare namespace Cloudflare {
     JOBS: Queue;
     GATEWAY: DurableObjectNamespace;
     DISCORD_BOT_TOKEN: string;
+    AGENT_ADMIN_TOKEN: string;
   }
 }
