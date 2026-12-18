@@ -2,8 +2,7 @@ import { z } from "zod";
 import type { JsonSchema } from "../models/types.js";
 import type { Scheduler, Secrets, Services, SqlSource, Tracer } from "../ports.js";
 
-/** `confirm` posts a preview with Confirm and Cancel and runs only when the asker confirms; `auto` runs at once. */
-export type Approval = "auto" | "confirm";
+export type Effect = "read" | "write";
 
 export interface Asker {
   id: string;
@@ -14,7 +13,6 @@ export interface Asker {
 export interface ToolContext {
   agent: string;
   asker: Asker;
-  /** Where the answer goes: the thread the runtime opened or the asker wrote in, else the channel. */
   channelId: string;
   scheduled: boolean;
   sql: SqlSource;
@@ -32,10 +30,10 @@ export interface Tool {
   name: string;
   description: string;
   inputSchema: JsonSchema;
-  approval: Approval;
+  effect: Effect;
   parse(input: unknown): ParseResult;
   run(ctx: ToolContext, input: unknown): Promise<unknown>;
-  /** A one-line preview of a `confirm` tool call, shown above Confirm and Cancel. */
+  /** A one-line preview of a write, shown above Confirm and Cancel. */
   preview?(input: unknown): string;
 }
 
@@ -55,7 +53,7 @@ export interface ToolDefinition<Schema extends z.ZodType> {
   name: string;
   description: string;
   input: Schema;
-  approval: Approval;
+  effect: Effect;
   run(ctx: ToolContext, input: z.output<Schema>): Promise<unknown>;
   preview?(input: z.output<Schema>): string;
 }
@@ -77,7 +75,7 @@ export function defineTool<Schema extends z.ZodType>(definition: ToolDefinition<
     name: definition.name,
     description: definition.description,
     inputSchema,
-    approval: definition.approval,
+    effect: definition.effect,
     parse(input) {
       const result = definition.input.safeParse(input);
       return result.success ? { ok: true, value: result.data } : { ok: false, error: z.prettifyError(result.error) };
@@ -111,7 +109,7 @@ export interface AgentDefinition {
   tools: Array<Tool | Toolkit>;
   policy: {
     limits: AgentLimits;
-    /** Minutes a `confirm` tool call waits for Confirm. Default 15. */
+    /** Minutes a write waits for Confirm. Default 15. */
     confirmMinutes?: number;
   };
   schedules?: { enabled: boolean; tools: string[] };

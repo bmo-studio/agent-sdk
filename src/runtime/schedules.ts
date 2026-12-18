@@ -21,7 +21,7 @@ export function scheduleTools(store: AgentStore, allowed: string[]): Tool[] {
         everyHours: z.number().int().min(MIN_SCHEDULE_HOURS).max(24 * 7).describe("Hours between runs."),
         tools: z.array(toolNames).min(1).describe("The tools a run may use."),
       }),
-      approval: "confirm",
+      effect: "write",
       preview: (input) => `Every ${input.everyHours}h for 30 days, using ${input.tools.join(", ")}: ${input.prompt}`,
       async run(ctx, input) {
         if ((await store.schedulesBy(ctx.asker.id)).length >= MAX_SCHEDULES_PER_CREATOR) {
@@ -48,7 +48,7 @@ export function scheduleTools(store: AgentStore, allowed: string[]): Tool[] {
       name: "schedule_list",
       description: "Lists the asker's schedules.",
       input: z.object({}),
-      approval: "auto",
+      effect: "read",
       async run(ctx) {
         const schedules = await store.schedulesBy(ctx.asker.id);
         return schedules.map((s) => ({
@@ -65,7 +65,7 @@ export function scheduleTools(store: AgentStore, allowed: string[]): Tool[] {
       name: "schedule_cancel",
       description: "Cancels one of the asker's schedules.",
       input: z.object({ id: z.string().min(1).max(64) }),
-      approval: "confirm",
+      effect: "write",
       preview: (input) => `Cancel schedule ${input.id}`,
       async run(ctx, input) {
         return (await store.deleteSchedule(input.id, ctx.asker.id)) ? { cancelled: input.id } : { error: "no such schedule of yours" };
