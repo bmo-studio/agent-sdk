@@ -213,7 +213,7 @@ export function mcpTools(options: McpToolsOptions): Toolkit {
           name,
           description: (info.description ?? info.name).slice(0, 1024),
           inputSchema: schema,
-          effect: read.has(info.name) ? "read" : "write",
+          approval: read.has(info.name) ? "auto" : "confirm",
           parse: objectCheck,
           run: (_ctx, input) => client.callTool(info.name, input),
           preview: (input) => `${info.name} ${JSON.stringify(input)}`,

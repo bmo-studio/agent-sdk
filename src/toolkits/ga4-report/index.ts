@@ -98,7 +98,7 @@ export function ga4Report(options: Ga4ReportOptions): Tool {
       orderBys: z.array(z.record(z.string(), z.unknown())).max(5).optional().describe("GA4 OrderBy objects."),
       limit: z.number().int().min(1).max(maxRows).optional(),
     }),
-    effect: "read",
+    approval: "auto",
     async run(ctx, input) {
       const account = JSON.parse(ctx.secrets.require(options.credentials)) as ServiceAccount;
       const token = await accessToken(account, ctx.clock.now(), fetcher);
