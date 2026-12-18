@@ -37,7 +37,7 @@ export interface ButtonClick {
 export type Job =
   | { kind: "message"; message: ChatMessage }
   | { kind: "click"; click: ButtonClick }
-  | { kind: "schedule"; scheduleId: string; runAt: number };
+  | { kind: "schedule"; scheduleId: string; runAt: number; trigger?: "cron" | "manual" };
 
 export function jobKey(job: Job): string {
   switch (job.kind) {

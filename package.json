@@ -1,6 +1,6 @@
 {
   "name": "@bmo-studio/agent-sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A secure-by-default SDK for always-on chat agents, with pluggable channels, models and hosts.",
   "keywords": [
     "agent",
@@ -25,6 +25,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./api": {
+      "types": "./dist/api/index.d.ts",
+      "import": "./dist/api/index.js"
     },
     "./channels/discord": {
       "types": "./dist/channels/discord/index.d.ts",
