@@ -1,6 +1,6 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { createApi, loadSession, savedName, saveSession, type AgentInfo, type Api, type ScheduleRunView, type Session } from "./api.js";
+import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView } from "./api.js";
 import { formatDuration, formatTime, timingText } from "./format.js";
 import { ScheduleForm } from "./schedule-form.js";
 import { Badges, Confirm, messageOf, Problem, Status, useLoad } from "./ui.js";
@@ -24,20 +24,18 @@ function useRoute(): string | undefined {
   }
 }
 
-function SignIn(props: { expired: boolean; onSignIn: (session: Session) => void }) {
-  const [name, setName] = useState(savedName);
+function SignIn(props: { expired: boolean; onSignIn: (token: string) => void }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState(props.expired ? "The agent no longer accepts that token. Sign in again." : undefined);
   const [busy, setBusy] = useState(false);
   const submit = async (event: Event) => {
     event.preventDefault();
-    const session = { name: name.trim(), token: token.trim() };
-    if (!/^[\p{L}\p{N} ._@-]{1,64}$/u.test(session.name)) return setError("Use letters, numbers, spaces and . _ @ - in your name.");
-    if (!/^[\x21-\x7e]+$/.test(session.token)) return setError("Enter the agent's admin token.");
+    const given = token.trim();
+    if (!/^[\x21-\x7e]+$/.test(given)) return setError("Enter the agent's admin token.");
     setBusy(true);
     try {
-      await createApi(session, () => undefined).info();
-      props.onSignIn(session);
+      await createApi(given, () => undefined).info();
+      props.onSignIn(given);
     } catch (e) {
       setError(messageOf(e) === "a valid bearer token is required" ? "That token is not right." : messageOf(e));
       setBusy(false);
@@ -47,11 +45,6 @@ function SignIn(props: { expired: boolean; onSignIn: (session: Session) => void 
     <main class="sign-in">
       <h1>Agent admin</h1>
       <form noValidate onSubmit={(event) => void submit(event)}>
-        <label>
-          Your name
-          <input id="actor" autocomplete="name" maxLength={64} value={name} onInput={(e) => setName(e.currentTarget.value)} />
-          <span class="hint">Recorded with every change you make.</span>
-        </label>
         <label>
           Admin token
           <input id="token" type="password" autocomplete="current-password" value={token} onInput={(e) => setToken(e.currentTarget.value)} />
@@ -321,8 +314,8 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   );
 }
 
-function Admin({ session, onSignOut, onExpired }: { session: Session; onSignOut: () => void; onExpired: () => void }) {
-  const api = useMemo(() => createApi(session, onExpired), [session]);
+function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () => void; onExpired: () => void }) {
+  const api = useMemo(() => createApi(token, onExpired), [token]);
   const info = useLoad(api.info, "info");
   const id = useRoute();
   const [notice, setNotice] = useState<{ text: string }>();
@@ -339,7 +332,6 @@ function Admin({ session, onSignOut, onExpired }: { session: Session; onSignOut:
     <>
       <header>
         <strong>{info.data?.name ?? "Agent admin"}</strong>
-        <span>{session.name}</span>
         <button onClick={onSignOut}>Sign out</button>
       </header>
       {page ? (
@@ -359,15 +351,15 @@ function Admin({ session, onSignOut, onExpired }: { session: Session; onSignOut:
 }
 
 function App() {
-  const [session, setSession] = useState(loadSession);
+  const [token, setToken] = useState(loadToken);
   const [expired, setExpired] = useState(false);
-  const change = (next: Session | undefined, isExpired = false) => {
-    saveSession(next);
-    setSession(next);
+  const change = (next: string | undefined, isExpired = false) => {
+    saveToken(next);
+    setToken(next);
     setExpired(isExpired);
   };
-  return session ? (
-    <Admin session={session} onSignOut={() => change(undefined)} onExpired={() => change(undefined, true)} />
+  return token ? (
+    <Admin token={token} onSignOut={() => change(undefined)} onExpired={() => change(undefined, true)} />
   ) : (
     <SignIn key={String(expired)} expired={expired} onSignIn={(next) => change(next)} />
   );

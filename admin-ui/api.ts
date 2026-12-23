@@ -2,25 +2,13 @@ import type { AgentInfo, ScheduleInput, ScheduleRunView, ScheduleUpdate, Schedul
 
 export type { AgentInfo, ScheduleRunView, ScheduleView };
 
-export interface Session {
-  token: string;
-  name: string;
-}
-
 const TOKEN_KEY = "agent-admin-token";
-const NAME_KEY = "agent-admin-name";
 
-export function loadSession(): Session | undefined {
-  const token = sessionStorage.getItem(TOKEN_KEY);
-  return token ? { token, name: savedName() } : undefined;
-}
+export const loadToken = (): string | undefined => sessionStorage.getItem(TOKEN_KEY) ?? undefined;
 
-export const savedName = (): string => localStorage.getItem(NAME_KEY) ?? "";
-
-export function saveSession(session: Session | undefined): void {
-  if (!session) return sessionStorage.removeItem(TOKEN_KEY);
-  sessionStorage.setItem(TOKEN_KEY, session.token);
-  localStorage.setItem(NAME_KEY, session.name);
+export function saveToken(token: string | undefined): void {
+  if (token) sessionStorage.setItem(TOKEN_KEY, token);
+  else sessionStorage.removeItem(TOKEN_KEY);
 }
 
 export class ApiError extends Error {
@@ -35,7 +23,7 @@ export class ApiError extends Error {
 
 export type Api = ReturnType<typeof createApi>;
 
-export function createApi(session: Session, onUnauthorized: () => void) {
+export function createApi(token: string, onUnauthorized: () => void) {
   const base = document.querySelector<HTMLMetaElement>('meta[name="api-base"]')!.content;
 
   async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -44,9 +32,8 @@ export function createApi(session: Session, onUnauthorized: () => void) {
       response = await fetch(base + path, {
         method,
         headers: {
-          authorization: `Bearer ${session.token}`,
-          // Browsers refuse header values outside Latin-1, which most names in the world need.
-          "x-agent-actor": encodeURIComponent(session.name),
+          authorization: `Bearer ${token}`,
+          "x-agent-actor": "admin-ui",
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),

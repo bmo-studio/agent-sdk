@@ -66,13 +66,6 @@ describe("the admin API", () => {
     expect(body!.schedules.tools.map((t: { name: string }) => t.name)).toEqual(["echo", "big_list"]);
   });
 
-  it("takes a percent-encoded actor, and falls back to api for one it cannot read", async () => {
-    const createdBy = async (actor: string) => (await call("POST", "/schedules", valid, { "x-agent-actor": actor })).body!.createdBy as string;
-    expect(await createdBy(encodeURIComponent("Lê Văn Hiếu"))).toBe("Lê Văn Hiếu");
-    expect(await createdBy("%E0%A4%A")).toBe("api");
-    expect(await createdBy(encodeURIComponent("a\nb"))).toBe("api");
-  });
-
   it("creates, reads, updates and deletes a schedule, and audits who did it", async () => {
     const created = await call("POST", "/schedules", valid, { "x-agent-actor": "Lan PM" });
     expect(created.status).toBe(201);

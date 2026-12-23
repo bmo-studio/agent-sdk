@@ -267,8 +267,7 @@ three places, all in one table:
 
 `createAdminApi(runtime, { token, corsOrigins? })` from `@bmo-studio/agent-sdk/api` (the Cloudflare host
 mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Response`. Every call needs
-`Authorization: Bearer <token>`; `X-Agent-Actor: <name>` (percent-encoded if not plain ASCII) records who acted
-in the audit log (default `api`).
+`Authorization: Bearer <token>`; `X-Agent-Actor: <name>` records who acted in the audit log (default `api`).
 
 | Method and path | Does |
 | --- | --- |
@@ -289,12 +288,9 @@ with the problem per field. Every change is audited as `schedule_change`.
 ### Admin UI
 
 The Cloudflare host serves a page at `/admin` for the schedules: list, create, edit, pause, resume, run, delete and
-run history. It is on when the admin token is set. People sign in with that token and a name:
-
-- **The token** stays in the browser tab (`sessionStorage`) and goes only to the API on the same origin. Everyone
-  shares it, so to remove one person, change the secret.
-- **The name** is what the audit log records. Nobody checks it; for verified names, put the Worker's `/admin` and
-  `/api/v1` behind your own sign-in (Cloudflare Access, for example).
+run history. It is on when the admin token is set, and people sign in with that token. The token stays in the browser
+tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
+the secret. The audit log records every change made here as `admin-ui`, not who made it.
 
 On another host, `createAdminUi({ basePath?, apiBasePath? })` from `@bmo-studio/agent-sdk/admin` returns a handler
 over `Request` and `Response`, like `createAdminApi`.

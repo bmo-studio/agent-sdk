@@ -47,17 +47,6 @@ class HttpError extends Error {
   }
 }
 
-/** The actor header as a name; percent-encoded UTF-8 is accepted, since a browser cannot send other scripts raw. */
-function actorOf(header: string | null): string {
-  let name = header?.trim() ?? "";
-  try {
-    name = decodeURIComponent(name).trim();
-  } catch {
-    return "api";
-  }
-  return ACTOR.test(name) ? name : "api";
-}
-
 async function digest(text: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }
@@ -98,7 +87,7 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET|PATCH|DELETE /schedules/:id`, `POST /schedules/:id/pause|resume|run`, `GET /schedules/:id/runs`
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
- * the audit log (default "api"); percent-encode it when it is not plain ASCII.
+ * the audit log (default "api").
  */
 export function createAdminApi(runtime: Runtime, options: AdminApiOptions): AdminApi {
   const base = (options.basePath ?? "/api/v1").replace(/\/$/, "");
@@ -121,7 +110,8 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
 
   async function route(request: Request, path: string[]): Promise<Response> {
     const method = request.method;
-    const actor = actorOf(request.headers.get(ACTOR_HEADER));
+    const actorHeader = request.headers.get(ACTOR_HEADER)?.trim();
+    const actor = actorHeader && ACTOR.test(actorHeader) ? actorHeader : "api";
     const only = (...methods: string[]) => {
       if (!methods.includes(method)) throw new HttpError("method_not_allowed", `use ${methods.join(" or ")}`);
     };
