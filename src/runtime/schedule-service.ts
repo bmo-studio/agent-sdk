@@ -18,18 +18,23 @@ export const MAX_API_SCHEDULES = 50;
 export const MAX_SCHEDULE_PROMPT = 4000;
 const PREVIEW_MAX = 20;
 
-/** The body of a create; an update takes any subset. */
-export const scheduleInput = z.object({
+const scheduleFields = z.object({
   name: z.string().trim().min(1).max(100),
   channelId: z.string().min(1).max(64),
   prompt: z.string().trim().min(1).max(MAX_SCHEDULE_PROMPT),
   tools: z.array(z.string().min(1).max(64)).min(1).max(32),
   cron: z.string().min(1).max(120),
   timezone: z.string().min(1).max(64).optional(),
-  quiet: z.boolean().default(false),
-  enabled: z.boolean().default(true),
+  quiet: z.boolean(),
+  enabled: z.boolean(),
 });
-export const scheduleUpdate = scheduleInput.partial().strict();
+/** The body of a create. */
+export const scheduleInput = scheduleFields.extend({
+  quiet: scheduleFields.shape.quiet.default(false),
+  enabled: scheduleFields.shape.enabled.default(true),
+});
+/** The body of an update: any subset. Built without the create defaults, which `.partial()` would keep and apply. */
+export const scheduleUpdate = scheduleFields.partial().strict();
 export const schedulePreviewInput = z.object({
   cron: z.string().min(1).max(120),
   timezone: z.string().min(1).max(64).optional(),

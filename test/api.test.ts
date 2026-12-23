@@ -97,6 +97,21 @@ describe("the admin API", () => {
     ]);
   });
 
+  it("leaves the fields an update omits unchanged, and audits only those sent", async () => {
+    const created = await call("POST", "/schedules", { ...valid, quiet: true, enabled: false });
+    const id = created.body!.id as string;
+
+    const renamed = await call("PATCH", `/schedules/${id}`, { name: "Renamed" });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body).toEqual({ ...created.body, name: "Renamed", updatedAt: renamed.body!.updatedAt });
+
+    const switched = await call("PATCH", `/schedules/${id}`, { quiet: false, enabled: true });
+    expect(switched.body).toMatchObject({ name: "Renamed", quiet: false, enabled: true });
+
+    const updates = (await h.audit()).filter((r) => r.kind === "schedule_change" && r.data.schedule === id && r.data.change === "updated");
+    expect(updates.map((r) => r.data.fields)).toEqual([["name"], ["quiet", "enabled"]]);
+  });
+
   it("explains what is wrong, by field", async () => {
     const bad = await call("POST", "/schedules", { ...valid, cron: "0 9 * *", channelId: "1", tools: ["write_note", "schedule_create"], timezone: "Nowhere/Here" });
     expect(bad.status).toBe(422);
