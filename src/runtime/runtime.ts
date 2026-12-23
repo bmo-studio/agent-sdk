@@ -4,6 +4,7 @@ import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus }
 import type { ChatApi } from "./chat.js";
 import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
+import { createPromptService, type PromptService } from "./prompt-service.js";
 import { createScheduleService, type ScheduleService } from "./schedule-service.js";
 import { SCHEDULE_TOOL_NAMES, scheduleTools } from "./schedules.js";
 import { chunks, defuseMentions, randomId, threadName } from "./text.js";
@@ -30,6 +31,8 @@ export interface Runtime {
   tools(): Promise<Tool[]>;
   /** Manage schedules: what the REST API serves. */
   readonly schedules: ScheduleService;
+  /** The system prompt and its saved versions. */
+  readonly prompt: PromptService;
 }
 
 export const THREAD_HISTORY = 50;
@@ -219,7 +222,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const byName = new Map(run.tools.map((tool) => [tool.name, tool]));
     const specs = run.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }));
     const messages: ModelMessage[] = [{ role: "user", content: run.content }];
-    const system = `${agent.prompt.trim()}\n${RULES}${confirmRule(run.tools)}${run.rules ? `\n${run.rules}` : ""}`;
+    const system = `${await prompt.current()}\n${RULES}${confirmRule(run.tools)}${run.rules ? `\n${run.rules}` : ""}`;
     const { steps, maxTokens } = agent.policy.limits;
     let used = 0;
     let lastText = "";
@@ -443,12 +446,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
   }
 
+  const prompt = createPromptService({ agent, store, clock: deps.clock, audit });
   const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools, audit });
 
   return {
     agent,
     tools,
     schedules,
+    prompt,
     async handle(job) {
       await store.migrate();
       const key = jobKey(job);

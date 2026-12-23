@@ -34,8 +34,34 @@ header {
   gap: 16px;
   border-bottom: 1px solid var(--rule);
 }
-header strong {
+header {
+  flex-wrap: wrap;
+}
+nav {
+  display: flex;
+  gap: 4px;
   margin-right: auto;
+}
+nav a {
+  padding: 8px 12px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+nav a[aria-current] {
+  background: var(--field);
+  color: inherit;
+  font-weight: 600;
+}
+summary {
+  cursor: pointer;
+}
+.variable {
+  padding: 8px 0;
+}
+.variable .prompt {
+  max-height: 320px;
+  margin-top: 8px;
+  overflow: auto;
 }
 .muted,
 .hint {

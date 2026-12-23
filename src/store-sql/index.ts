@@ -11,6 +11,7 @@ export type AuditKind =
   | "reply"
   | "schedule"
   | "schedule_change"
+  | "prompt_change"
   | "error";
 
 export interface AuditRow {
@@ -93,6 +94,15 @@ export interface ScheduleRun {
   finishedAt: number | null;
   /** The refusal reason, the error, or the start of the posted reply. */
   detail: string | null;
+}
+
+export interface PromptVersion {
+  /** Counts up from 1 for each agent. */
+  version: number;
+  /** `null` goes back to the default from code. */
+  text: string | null;
+  createdAt: number;
+  createdBy: string;
 }
 
 const applied = new WeakSet<SqlStore>();
@@ -198,6 +208,30 @@ export class AgentStore {
       channelId,
       JSON.stringify(data),
     ]);
+  }
+
+  async prompts(limit: number): Promise<PromptVersion[]> {
+    const rows = await this.sql.all("SELECT version, text, created_at, created_by FROM agent_prompts WHERE agent = ? ORDER BY version DESC LIMIT ?", [this.agent, limit]);
+    return rows.map((row) => ({
+      version: num(row.version),
+      text: row.text == null ? null : str(row.text),
+      createdAt: num(row.created_at),
+      createdBy: str(row.created_by),
+    }));
+  }
+
+  async latestPrompt(): Promise<PromptVersion | undefined> {
+    return (await this.prompts(1))[0];
+  }
+
+  /** Saves the version after `base`, or returns false when `base` is no longer the latest. */
+  async savePrompt(prompt: Omit<PromptVersion, "version">, base: number): Promise<boolean> {
+    const { changes } = await this.sql.run(
+      `INSERT OR IGNORE INTO agent_prompts (agent, version, text, created_at, created_by)
+       SELECT ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM agent_prompts WHERE agent = ?) = ?`,
+      [this.agent, base + 1, prompt.text, prompt.createdAt, prompt.createdBy, this.agent, base],
+    );
+    return changes > 0;
   }
 
   async auditRows(limit = 1000): Promise<AuditRow[]> {
