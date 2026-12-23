@@ -55,7 +55,10 @@ export interface Schedule {
   channelId: string;
   /** The listed channel that `channelId` is or sits under; every run re-checks it against `access`. */
   homeChannelId: string;
+  /** What a run does: a code schedule's saved prompt if there is one. */
   prompt: string;
+  /** The prompt in code that a saved one replaces; null when none is saved. */
+  codePrompt: string | null;
   tools: string[];
   /** Minutes between runs of an interval schedule; 0 when `cron` sets the times. */
   everyMinutes: number;
@@ -152,7 +155,8 @@ function toSchedule(row: Row): Schedule {
     creatorName: str(row.creator_name),
     channelId,
     homeChannelId: row.home_channel_id == null ? channelId : str(row.home_channel_id),
-    prompt: str(row.prompt),
+    prompt: str(row.saved_prompt ?? row.prompt),
+    codePrompt: row.saved_prompt == null ? null : str(row.prompt),
     tools: JSON.parse(str(row.tools)) as string[],
     everyMinutes: num(row.every_minutes),
     cron: row.cron == null ? null : str(row.cron),
@@ -185,8 +189,9 @@ function toRun(row: Row): ScheduleRun {
 const CONFIRMATION_SELECT = `SELECT c.*, h.home_channel_id
   FROM agent_confirmations c LEFT JOIN agent_confirmation_homes h ON h.agent = c.agent AND h.id = c.id`;
 
-const SCHEDULE_SELECT = `SELECT s.*, o.name, o.source, o.home_channel_id, o.cron, o.timezone, o.quiet, o.enabled, o.created_by, o.updated_at, o.last_run_at, o.last_status
-  FROM agent_schedules s LEFT JOIN agent_schedule_options o ON o.agent = s.agent AND o.id = s.id`;
+const SCHEDULE_SELECT = `SELECT s.*, o.name, o.source, o.home_channel_id, o.cron, o.timezone, o.quiet, o.enabled, o.created_by, o.updated_at, o.last_run_at, o.last_status, p.text AS saved_prompt
+  FROM agent_schedules s LEFT JOIN agent_schedule_options o ON o.agent = s.agent AND o.id = s.id
+  LEFT JOIN agent_schedule_prompts p ON p.agent = s.agent AND p.id = s.id`;
 
 /** The agent's state: rate limits, pending confirmations, schedules, jobs and audit. */
 export class AgentStore {
@@ -395,7 +400,7 @@ export class AgentStore {
     const next = { ...current, ...changes };
     await this.sql.run("UPDATE agent_schedules SET channel_id = ?, prompt = ?, tools = ?, every_minutes = ?, next_run_at = ? WHERE agent = ? AND id = ?", [
       next.channelId,
-      next.prompt,
+      changes.prompt ?? current.codePrompt ?? current.prompt,
       JSON.stringify(next.tools),
       next.everyMinutes,
       next.nextRunAt,
@@ -424,6 +429,18 @@ export class AgentStore {
       ],
     );
     return true;
+  }
+
+  /**
+   * Saves the prompt that replaces a code schedule's own, or removes it with `null`. It outlives the schedule's row,
+   * so a definition that is left out for a while comes back with it.
+   */
+  async saveSchedulePrompt(id: string, text: string | null, by: string, at: number): Promise<void> {
+    if (text === null) await this.sql.run("DELETE FROM agent_schedule_prompts WHERE agent = ? AND id = ?", [this.agent, id]);
+    else {
+      await this.sql.run("INSERT OR REPLACE INTO agent_schedule_prompts (agent, id, text, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)", [this.agent, id, text, at, by]);
+    }
+    await this.sql.run("UPDATE agent_schedule_options SET updated_at = ? WHERE agent = ? AND id = ?", [at, this.agent, id]);
   }
 
   async countSchedules(source: ScheduleSource): Promise<number> {

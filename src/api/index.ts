@@ -3,6 +3,7 @@ import { ScheduleError, type ScheduleErrorCode } from "../runtime/schedule-servi
 
 export type {
   AgentInfo,
+  CodeScheduleUpdate,
   ScheduleInput,
   ScheduleRunView,
   ScheduleUpdate,

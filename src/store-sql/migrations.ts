@@ -119,6 +119,20 @@ export const MIGRATIONS: { id: number; name: string; statements: string[] }[] = 
 )`,
     ],
   },
+  {
+    id: 4,
+    name: "schedule_prompts",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS agent_schedule_prompts (
+  agent TEXT NOT NULL,
+  id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL,
+  PRIMARY KEY (agent, id)
+)`,
+    ],
+  },
 ];
 
 /** The migrations as one SQL file per migration, for `wrangler d1 migrations`. */

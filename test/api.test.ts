@@ -125,8 +125,11 @@ describe("the admin API", () => {
     expect((await call("POST", "/schedules", "{not json")).status).toBe(400);
   });
 
-  it("lets a code schedule be paused and run but not edited or deleted", async () => {
+  it("lets a code schedule be paused and run but not deleted or edited beyond its prompt", async () => {
     expect((await call("PATCH", "/schedules/code:weekly", { name: "x" })).status).toBe(409);
+    expect((await call("PATCH", "/schedules/code:weekly", { prompt: "New.", name: "x" })).status).toBe(409);
+    expect((await call("PATCH", "/schedules/code:weekly", { prompt: " " })).status).toBe(422);
+    expect((await call("PATCH", "/schedules/code:weekly", {})).status).toBe(422);
     expect((await call("DELETE", "/schedules/code:weekly")).status).toBe(409);
     expect((await call("POST", "/schedules/code:weekly/pause")).body).toMatchObject({ enabled: false });
   });

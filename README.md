@@ -278,6 +278,9 @@ three places, all in one table:
 - **Prompt**: the prompt of a `code` or `api` schedule is an instruction: it goes in the system prompt. A `chat`
   schedule's prompt is treated as data, like any question. Every run is told the current date and time in the
   schedule's time zone.
+- **Changing a code schedule's prompt**: the admin UI and API can replace it without a deploy. The saved text is used
+  from the next run and wins over later changes in code until someone goes back to the prompt in code. It is kept even
+  while the definition is left out of the code. Everything else about a code schedule changes only in code.
 - **Quiet**: with `quiet: true`, the model is told to answer `NOTHING_TO_REPORT` when there is nothing to report,
   and then nothing is posted. Say in the prompt when that is; otherwise it means nothing needs attention. Use it
   for "ping us only if something needs action" reports.
@@ -302,19 +305,20 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | `GET /schedules` | every schedule, whatever its source |
 | `POST /schedules` | creates one: `{ name, channelId, prompt, tools, cron, timezone?, quiet?, enabled? }` |
 | `POST /schedules/preview` | the next run times of `{ cron, timezone?, count? }` |
-| `GET`, `PATCH`, `DELETE /schedules/:id` | reads, changes any field of, or deletes an API schedule |
+| `GET`, `PATCH`, `DELETE /schedules/:id` | reads, changes any field of, or deletes an API schedule; for a code schedule, `PATCH` takes only `{ prompt }`, and `null` goes back to the prompt in code |
 | `POST /schedules/:id/pause`, `/resume` | stops and restarts it; a resumed schedule starts from now |
 | `POST /schedules/:id/run` | queues a run now, paused or not (202) |
 | `GET /schedules/:id/runs?limit=` | its latest runs, newest first |
 
-Code schedules can be paused, resumed and run, but not edited or deleted (409); chat schedules can be
+Code schedules can be paused, resumed and run, and their prompt changed (`codePrompt` is then the one in code), but any
+other edit and deleting them is refused (409); chat schedules can be
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
 404 for an unknown schedule (or when no token is set), 409 for a conflict or when schedules are off, and 422
 with the problem per field. Changes are audited as `schedule_change` and `prompt_change`.
 
 ### Admin UI
 
-The Cloudflare host serves a page at `/admin` for the schedules (list, create, edit, pause, resume, run, delete and
+The Cloudflare host serves a page at `/admin` for the schedules (list, create, edit, change a code schedule's prompt, pause, resume, run, delete and
 run history) and for the system prompt (edit, version history, back to the default). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
@@ -322,9 +326,9 @@ the secret. The audit log records every change made here as `admin-ui`, not who 
 On another host, `createAdminUi({ basePath?, apiBasePath? })` from `@bmo-studio/agent-sdk/admin` returns a handler
 over `Request` and `Response`, like `createAdminApi`.
 
-The source is `admin-ui/` (Preact). After a change run `npm run build:admin-ui` and commit
-`src/admin/assets.generated.ts`: the SDK can be bundled from source, so the built page is checked in, and a test fails
-when it is out of date.
+The source is `admin-ui/` (Preact). `npm install` and `npm ci` build it into `src/admin/assets.generated.ts`, which git
+ignores and which bundling the SDK from source needs. After a change run `npm run build:admin-ui`; a test fails when the
+built page is out of date.
 
 ## Adding a channel, model or host
 

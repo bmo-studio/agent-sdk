@@ -35,6 +35,8 @@ export const scheduleInput = scheduleFields.extend({
 });
 /** The body of an update: any subset. Built without the create defaults, which `.partial()` would keep and apply. */
 export const scheduleUpdate = scheduleFields.partial().strict();
+/** The body of an update to a code schedule; `null` goes back to the prompt in code. */
+const codeScheduleUpdate = z.object({ prompt: scheduleFields.shape.prompt.nullable() }).strict();
 export const schedulePreviewInput = z.object({
   cron: z.string().min(1).max(120),
   timezone: z.string().min(1).max(64).optional(),
@@ -43,6 +45,7 @@ export const schedulePreviewInput = z.object({
 
 export type ScheduleInput = z.input<typeof scheduleInput>;
 export type ScheduleUpdate = z.input<typeof scheduleUpdate>;
+export type CodeScheduleUpdate = z.input<typeof codeScheduleUpdate>;
 
 /** A schedule as the API shows it: times as ISO strings, `null` where unset. */
 export interface ScheduleView {
@@ -51,6 +54,8 @@ export interface ScheduleView {
   source: ScheduleSource;
   channelId: string;
   prompt: string;
+  /** For a code schedule whose prompt was changed here: the prompt in code. Otherwise null. */
+  codePrompt: string | null;
   tools: string[];
   cron: string | null;
   everyMinutes: number | null;
@@ -64,7 +69,7 @@ export interface ScheduleView {
   updatedAt: string;
   lastRunAt: string | null;
   lastStatus: Schedule["lastStatus"];
-  /** False for a code schedule: only pause, resume and run apply. */
+  /** False for a code schedule: only its prompt can change, and pause, resume and run apply. */
   editable: boolean;
 }
 
@@ -136,6 +141,7 @@ export function scheduleView(schedule: Schedule): ScheduleView {
     source: schedule.source,
     channelId: schedule.channelId,
     prompt: schedule.prompt,
+    codePrompt: schedule.codePrompt,
     tools: schedule.tools,
     cron: schedule.cron,
     everyMinutes: schedule.cron ? null : schedule.everyMinutes,
@@ -231,6 +237,17 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
     };
   }
 
+  async function updateCodePrompt(current: Schedule, input: unknown, actor: string): Promise<ScheduleView> {
+    if (typeof input === "object" && input !== null && Object.keys(input).some((key) => key !== "prompt")) {
+      throw new ScheduleError("conflict", "only the prompt of a code schedule can be changed here; change the rest in the agent's definitions");
+    }
+    const { prompt } = parse(codeScheduleUpdate, input);
+    const text = prompt === (current.codePrompt ?? current.prompt).trim() ? null : prompt;
+    await store.saveSchedulePrompt(current.id, text, actor, now());
+    await changed("updated", actor, current, { fields: ["prompt"], prompt: text === null ? "code" : "edited" });
+    return scheduleView(await find(current.id));
+  }
+
   const service: ScheduleService = {
     nextRunAfter,
 
@@ -297,6 +314,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
     async update(id, input, actor) {
       requireOn();
       const current = await find(id);
+      if (current.source === "code") return updateCodePrompt(current, input, actor);
       if (current.source !== "api") throw new ScheduleError("conflict", `a ${current.source} schedule can only be paused, resumed, run or deleted here`);
       const value = parse(scheduleUpdate, input);
       const merged = {
@@ -441,7 +459,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
       const same =
         current.name === fields.name &&
         current.channelId === fields.channelId &&
-        current.prompt === fields.prompt &&
+        (current.codePrompt ?? current.prompt) === fields.prompt &&
         JSON.stringify(current.tools) === JSON.stringify(fields.tools) &&
         current.cron === fields.cron &&
         current.timezone === fields.timezone &&
