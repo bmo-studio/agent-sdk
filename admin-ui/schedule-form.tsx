@@ -4,6 +4,7 @@ import { cronText, formatTime, PRESETS, TIME_ZONES } from "./format.js";
 import { Dialog, messageOf, Problem } from "./ui.js";
 
 const MAX_PROMPT = 4000;
+const NO_PROMPT = "Say what the agent should do.";
 
 interface Values {
   name: string;
@@ -23,7 +24,7 @@ function check(values: Values): Errors {
   if (!values.channelId) errors.channelId = "Choose a channel.";
   if (!values.tools.length) errors.tools = "Choose at least one tool.";
   if (!values.cron) errors.cron = "Say when it runs.";
-  if (!values.prompt) errors.prompt = "Say what the agent should do.";
+  if (!values.prompt) errors.prompt = NO_PROMPT;
   return errors;
 }
 
@@ -58,6 +59,70 @@ function usePreview(api: Api, cron: string, timezone: string) {
     };
   }, [cron, timezone]);
   return preview;
+}
+
+function PromptField(props: { value: string; rows: number; error?: string | undefined; onInput: (value: string) => void }) {
+  return (
+    <label>
+      What the agent should do
+      <textarea
+        id="prompt"
+        aria-invalid={Boolean(props.error)}
+        aria-describedby={props.error ? "prompt-error" : undefined}
+        rows={props.rows}
+        maxLength={MAX_PROMPT}
+        value={props.value}
+        onInput={(e) => props.onInput(e.currentTarget.value)}
+      />
+      <span class="hint">
+        {props.value.length} of {MAX_PROMPT} characters
+      </span>
+      <FieldError id="prompt" error={props.error} />
+    </label>
+  );
+}
+
+/** The one field of a code schedule that can change here. */
+export function CodePromptForm(props: { api: Api; schedule: ScheduleView; onSaved: () => void; onClose: () => void }) {
+  const [prompt, setPrompt] = useState(props.schedule.prompt);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: Event) => {
+    event.preventDefault();
+    if (!prompt.trim()) return setError(NO_PROMPT);
+    setBusy(true);
+    try {
+      await props.api.update(props.schedule.id, { prompt: prompt.trim() });
+      props.onSaved();
+    } catch (e) {
+      setError((e instanceof ApiError && e.fields.prompt) || messageOf(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title="Edit prompt" onClose={props.onClose}>
+      <form noValidate onSubmit={(event) => void submit(event)}>
+        <PromptField
+          value={prompt}
+          rows={16}
+          error={error}
+          onInput={(value) => {
+            setPrompt(value);
+            setError(undefined);
+          }}
+        />
+        <p class="hint">Your text replaces the prompt in the agent's code from the next run. Later changes to it in code are not used until you go back to it.</p>
+        <div class="buttons end">
+          <button type="button" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button class="primary" disabled={busy || prompt.trim() === props.schedule.prompt.trim()}>
+            Save changes
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
 }
 
 export function ScheduleForm(props: { api: Api; info: AgentInfo; schedule?: ScheduleView; onSaved: (schedule: ScheduleView) => void; onClose: () => void }) {
@@ -118,14 +183,7 @@ export function ScheduleForm(props: { api: Api; info: AgentInfo; schedule?: Sche
           <input {...describe("name")} maxLength={100} value={values.name} onInput={(e) => set({ name: e.currentTarget.value })} />
           <FieldError id="name" error={errors.name} />
         </label>
-        <label>
-          What the agent should do
-          <textarea {...describe("prompt")} rows={6} maxLength={MAX_PROMPT} value={values.prompt} onInput={(e) => set({ prompt: e.currentTarget.value })} />
-          <span class="hint">
-            {values.prompt.length} of {MAX_PROMPT} characters
-          </span>
-          <FieldError id="prompt" error={errors.prompt} />
-        </label>
+        <PromptField value={values.prompt} rows={6} error={errors.prompt} onInput={(prompt) => set({ prompt })} />
         <fieldset>
           <legend>When it runs</legend>
           <div class="buttons">

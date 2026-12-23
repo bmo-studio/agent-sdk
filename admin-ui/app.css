@@ -103,6 +103,13 @@ a {
   gap: 16px;
   margin: 16px 0 24px;
 }
+.section {
+  align-items: center;
+  margin: 32px 0 8px;
+}
+.section h2 {
+  margin: 0;
+}
 .buttons {
   display: flex;
   flex-wrap: wrap;

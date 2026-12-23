@@ -111,6 +111,43 @@ describe("scheduled runs", () => {
     expect(changes).toEqual(["created", "created", "paused", "updated", "deleted"]);
   });
 
+  it("runs a code schedule with the prompt saved for it, through deploys, until it goes back to the code", async () => {
+    const id = "code:weekly-echo";
+    const store = await setup();
+    await h.tick();
+    expect(await h.runtime.schedules.get(id)).toMatchObject({ prompt: weekly.prompt, codePrompt: null });
+    expect(await h.runtime.schedules.update(id, { prompt: " Echo the edited task. " }, "ops")).toMatchObject({ prompt: "Echo the edited task.", codePrompt: weekly.prompt });
+    expect((await h.audit()).at(-1)).toMatchObject({ kind: "schedule_change", actorId: "ops", data: { change: "updated", fields: ["prompt"], prompt: "edited" } });
+
+    await setup(opsAgent([{ ...weekly, name: "Renamed", prompt: "A new prompt in code." }]), store);
+    await h.tick();
+    await h.runtime.schedules.setEnabled(id, false, "ops");
+    await h.runtime.schedules.setEnabled(id, true, "ops");
+    expect(await h.runtime.schedules.get(id)).toMatchObject({ name: "Renamed", prompt: "Echo the edited task.", codePrompt: "A new prompt in code." });
+
+    model.push((request) => {
+      expect(request.system).toContain("<task>\nEcho the edited task.\n</task>");
+      return reply("done");
+    });
+    h.clock.set(MONDAY_9);
+    await h.tick();
+    expect((await h.runtime.schedules.runs(id))[0]).toMatchObject({ status: "posted" });
+
+    await setup(opsAgent([]), store);
+    await h.tick();
+    expect(await h.runtime.schedules.list()).toEqual([]);
+    await setup(opsAgent(), store);
+    await h.tick();
+    expect(await h.runtime.schedules.get(id)).toMatchObject({ prompt: "Echo the edited task.", codePrompt: weekly.prompt });
+
+    expect(await h.runtime.schedules.update(id, { prompt: null }, "ops")).toMatchObject({ prompt: weekly.prompt, codePrompt: null });
+  });
+
+  it("keeps following the code when the saved prompt is the one in code", async () => {
+    await h.tick();
+    expect(await h.runtime.schedules.update("code:weekly-echo", { prompt: weekly.prompt }, "ops")).toMatchObject({ prompt: weekly.prompt, codePrompt: null });
+  });
+
   it("does not run a paused schedule on time, but runs it on request", async () => {
     await h.tick();
     await h.runtime.schedules.setEnabled("code:weekly-echo", false, "ops");

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView } from "./api.js";
 import { formatDuration, formatTime, timingText } from "./format.js";
 import { PromptPage, type PromptDraft } from "./prompt-page.js";
-import { ScheduleForm } from "./schedule-form.js";
+import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
 import { Badges, Confirm, messageOf, Problem, Status, useLoad } from "./ui.js";
 
 const POLL_MS = 3000;
@@ -180,7 +180,7 @@ const Fact = (props: { label: string; children: ComponentChildren }) => (
 function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   const schedule = useLoad(() => api.get(id), id);
   const runs = useLoad(() => api.runs(id), id);
-  const [open, setOpen] = useState<"edit" | "run" | "delete">();
+  const [open, setOpen] = useState<"edit" | "prompt" | "code prompt" | "run" | "delete">();
   const [busy, setBusy] = useState(false);
   const [pollUntil, setPollUntil] = useState(0);
   const running = runs.data?.some((run) => run.status === "running") ?? false;
@@ -241,7 +241,7 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
         </div>
       </div>
       {schedule.error && <Problem>{schedule.error}</Problem>}
-      {s.source === "code" && <p class="muted">This schedule is defined in the agent's code. You can pause and run it here, and change it there.</p>}
+      {s.source === "code" && <p class="muted">This schedule is defined in the agent's code. You can change its prompt, pause it and run it here, and change the rest there.</p>}
       <dl>
         <Fact label="Runs">
           {timingText(s)}
@@ -263,8 +263,25 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
           {s.createdBy && <span class="hint">by {s.createdBy}</span>}
         </Fact>
       </dl>
-      <h2>What the agent does</h2>
+      <div class="title section">
+        <div>
+          <h2>What the agent does</h2>
+          {s.codePrompt !== null && <p class="hint">Changed here. The prompt in the agent's code is not in use.</p>}
+        </div>
+        {s.source === "code" && (
+          <div class="buttons">
+            {s.codePrompt !== null && <button onClick={() => setOpen("code prompt")}>Use the prompt in code</button>}
+            <button onClick={() => setOpen("prompt")}>Edit prompt</button>
+          </div>
+        )}
+      </div>
       <p class="prompt">{s.prompt}</p>
+      {s.codePrompt !== null && (
+        <details class="variable">
+          <summary>The prompt in code</summary>
+          <p class="prompt">{s.codePrompt}</p>
+        </details>
+      )}
       <h2>Runs</h2>
       {runs.error && <Problem>{runs.error}</Problem>}
       {runs.data ? <Runs runs={runs.data} timezone={s.timezone} /> : !runs.error && <p class="muted">Loading runs…</p>}
@@ -281,6 +298,32 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
             void schedule.reload();
           }}
         />
+      )}
+      {open === "prompt" && (
+        <CodePromptForm
+          api={api}
+          schedule={s}
+          onClose={close}
+          onSaved={() => {
+            close();
+            notify("Saved. The next run uses it.");
+            void schedule.reload();
+          }}
+        />
+      )}
+      {open === "code prompt" && (
+        <Confirm
+          title="Use the prompt in code"
+          action="Use the prompt in code"
+          onClose={close}
+          onConfirm={async () => {
+            await api.update(s.id, { prompt: null });
+            notify("The next run uses the prompt in code.");
+            void schedule.reload();
+          }}
+        >
+          The prompt saved here is deleted and cannot be brought back. The schedule follows the agent's code again, and later changes to it.
+        </Confirm>
       )}
       {open === "run" && (
         <Confirm

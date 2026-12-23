@@ -1,5 +1,5 @@
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
-import type { AgentInfo, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
+import type { AgentInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
 
 export type { AgentInfo, PromptVersionView, PromptView, ScheduleRunView, ScheduleView };
 
@@ -57,7 +57,7 @@ export function createApi(token: string, onUnauthorized: () => void) {
     runs: async (id: string) => (await call<{ runs: ScheduleRunView[] }>("GET", `${at(id)}/runs?limit=50`)).runs,
     preview: async (cron: string, timezone: string) => (await call<{ runs: string[] }>("POST", "/schedules/preview", { cron, timezone })).runs,
     create: (input: ScheduleInput) => call<ScheduleView>("POST", "/schedules", input),
-    update: (id: string, changes: ScheduleUpdate) => call<ScheduleView>("PATCH", at(id), changes),
+    update: (id: string, changes: ScheduleUpdate | CodeScheduleUpdate) => call<ScheduleView>("PATCH", at(id), changes),
     remove: (id: string) => call<void>("DELETE", at(id)),
     setEnabled: (id: string, enabled: boolean) => call<ScheduleView>("POST", `${at(id)}/${enabled ? "resume" : "pause"}`),
     prompt: () => call<PromptView>("GET", "/prompt"),
