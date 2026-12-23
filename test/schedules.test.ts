@@ -50,6 +50,9 @@ describe("scheduled runs", () => {
       expect(request.tools.map((t) => t.name)).toEqual(["echo"]);
       expect(request.system).toContain(NOTHING_TO_REPORT);
       expect(JSON.stringify(request.messages)).toContain('Scheduled run \\"Weekly echo\\"');
+      expect(request.system).toContain(`<task>\n${weekly.prompt}\n</task>`);
+      expect(JSON.stringify(request.messages)).not.toContain(weekly.prompt);
+      expect(request.system).toMatch(/now Monday,? 5 January 2026.{1,5}09:00 \(Asia\/Ho_Chi_Minh; 2026-01-05T02:00:00\.000Z\)/);
       return reply("Issue #12 needs a plan.");
     });
     h.clock.set(MONDAY_9 - 60_000);
@@ -65,15 +68,23 @@ describe("scheduled runs", () => {
     expect(after).toMatchObject({ lastStatus: "posted", nextRunAt: new Date(MONDAY_9 + WEEK).toISOString() });
   });
 
-  it("posts nothing when a quiet run has nothing to report", async () => {
+  it.each([`${NOTHING_TO_REPORT}.`, `\`${NOTHING_TO_REPORT}\``, `**${NOTHING_TO_REPORT}**`, `\`\`\`\n${NOTHING_TO_REPORT}\n\`\`\``])("posts nothing when a quiet run answers %j", async (answer) => {
     await h.tick();
-    model.push(reply(`${NOTHING_TO_REPORT}.`));
+    model.push(reply(answer));
     h.clock.set(MONDAY_9);
     const before = h.discord.botMessages().length;
     await h.tick();
     expect(h.discord.botMessages()).toHaveLength(before);
     expect((await h.runtime.schedules.runs("code:weekly-echo"))[0]).toMatchObject({ status: "quiet" });
     expect((await h.audit()).at(-1)).toMatchObject({ kind: "reply", data: { quiet: true } });
+  });
+
+  it("posts a quiet run's report that mentions the marker", async () => {
+    await h.tick();
+    model.push(reply(`Issue #12 needs a plan, so not ${NOTHING_TO_REPORT}.`));
+    h.clock.set(MONDAY_9);
+    await h.tick();
+    expect((await h.runtime.schedules.runs("code:weekly-echo"))[0]).toMatchObject({ status: "posted" });
   });
 
   it("skips missed runs instead of catching up", async () => {

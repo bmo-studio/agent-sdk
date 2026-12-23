@@ -157,7 +157,10 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
   return {
     Gateway,
     async fetch(request, env) {
-      if (new URL(request.url).pathname === "/health") return Response.json({ agent: agent.name, ok: true });
+      const { pathname } = new URL(request.url);
+      if (pathname === "/health") return Response.json({ agent: agent.name, ok: true });
+      // Anyone can request any path; only these two are worth building the runtime for.
+      if (options.api === false || !/^\/(admin|api\/v1)(\/|$)/.test(pathname)) return new Response("Not found", { status: 404 });
       const { api, ui } = hostFor(env);
       const response = ui?.(request) ?? (await api?.(request));
       return response ?? new Response("Not found", { status: 404 });

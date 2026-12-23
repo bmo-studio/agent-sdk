@@ -255,8 +255,12 @@ three places, all in one table:
   `timezone` (IANA, default `schedules.timezone`, itself default `UTC`) with DST handled. Runs closer together
   than `schedules.minIntervalMinutes` (default 60) are refused. A run that was missed, while the Worker was
   down or the schedule paused, is skipped, not caught up.
-- **Quiet**: with `quiet: true`, the model is told to answer `NOTHING_TO_REPORT` when nothing needs attention,
-  and then nothing is posted. Use it for "ping us only if something needs action" reports.
+- **Prompt**: the prompt of a `code` or `api` schedule is an instruction: it goes in the system prompt. A `chat`
+  schedule's prompt is treated as data, like any question. Every run is told the current date and time in the
+  schedule's time zone.
+- **Quiet**: with `quiet: true`, the model is told to answer `NOTHING_TO_REPORT` when there is nothing to report,
+  and then nothing is posted. Say in the prompt when that is; otherwise it means nothing needs attention. Use it
+  for "ping us only if something needs action" reports.
 - **Who runs it**: a chat schedule runs as its creator and counts against their hourly limit. API and code
   schedules run as the schedule itself, share `schedules.maxRunsPerDay` (default 24), and drop tools that need
   Confirm, since nobody is there to click.

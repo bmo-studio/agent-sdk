@@ -277,6 +277,9 @@ describe("scenarios", () => {
 
     model.push((request) => {
       expect(request.tools.map((t) => t.name)).toEqual(["echo"]);
+      // Its prompt came from a channel member, so it stays out of the system prompt.
+      expect(request.system).not.toContain("echo the time");
+      expect(JSON.stringify(request.messages)).toMatch(/<question>.*echo the time.*<\/question>/);
       return reply("It is time.");
     });
     await h.tick(30 * 60_000);
