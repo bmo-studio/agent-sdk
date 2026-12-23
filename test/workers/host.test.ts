@@ -63,6 +63,10 @@ describe("the Cloudflare host", () => {
   it("answers health checks and nothing else", async () => {
     expect(await (await SELF.fetch("https://agent/health")).json()).toEqual({ agent: "echo", ok: true });
     expect((await SELF.fetch("https://agent/anything")).status).toBe(404);
+    // Without its bindings the runtime can't be built, so a 404 shows that it was not.
+    for (const path of ["/anything", "/api/v10", "/administrator"]) {
+      expect((await worker.fetch(new Request(`https://agent${path}`), {}, createExecutionContext())).status).toBe(404);
+    }
   });
 
   it("serves the admin API on D1 behind the bearer token", async () => {
