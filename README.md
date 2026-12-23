@@ -18,6 +18,7 @@ The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/test
 ```
 src/
   ports.ts            the eight ports a host implements
+  admin/              the admin UI as served; its source is admin-ui/ at the root
   api/                the management REST API (schedules), over web-standard Request and Response
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
   models/             ModelClient, modelFromConfig, models/claude and models/openai
@@ -183,7 +184,8 @@ model can read any of the Worker's secrets; tools get only `bindings.secrets`.
   traffic through it, and without it every container start fails.
 - The Worker's own `fetch` answers `/health` and, once the `AGENT_ADMIN_TOKEN` secret holds a token of at least
   32 characters, the management API under `/api/v1` (see Schedules). `createWorker(agent, { api: { tokenSecret,
-  corsOrigins } })` renames the secret or lets a browser UI call it; `api: false` turns it off.
+  corsOrigins } })` renames the secret or lets a browser UI call it; `api: false` turns it off. With the API comes
+  the admin UI at `/admin` (see Admin UI); `api: { ui: false }` leaves it out.
 
 ### Discord channel
 
@@ -265,7 +267,8 @@ three places, all in one table:
 
 `createAdminApi(runtime, { token, corsOrigins? })` from `@bmo-studio/agent-sdk/api` (the Cloudflare host
 mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Response`. Every call needs
-`Authorization: Bearer <token>`; `X-Agent-Actor: <name>` records who acted in the audit log (default `api`).
+`Authorization: Bearer <token>`; `X-Agent-Actor: <name>` (percent-encoded if not plain ASCII) records who acted
+in the audit log (default `api`).
 
 | Method and path | Does |
 | --- | --- |
@@ -282,6 +285,23 @@ Code schedules can be paused, resumed and run, but not edited or deleted (409); 
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
 404 for an unknown schedule (or when no token is set), 409 for a conflict or when schedules are off, and 422
 with the problem per field. Every change is audited as `schedule_change`.
+
+### Admin UI
+
+The Cloudflare host serves a page at `/admin` for the schedules: list, create, edit, pause, resume, run, delete and
+run history. It is on when the admin token is set. People sign in with that token and a name:
+
+- **The token** stays in the browser tab (`sessionStorage`) and goes only to the API on the same origin. Everyone
+  shares it, so to remove one person, change the secret.
+- **The name** is what the audit log records. Nobody checks it; for verified names, put the Worker's `/admin` and
+  `/api/v1` behind your own sign-in (Cloudflare Access, for example).
+
+On another host, `createAdminUi({ basePath?, apiBasePath? })` from `@bmo-studio/agent-sdk/admin` returns a handler
+over `Request` and `Response`, like `createAdminApi`.
+
+The source is `admin-ui/` (Preact). After a change run `npm run build:admin-ui` and commit
+`src/admin/assets.generated.ts`: the SDK can be bundled from source, so the built page is checked in, and a test fails
+when it is out of date.
 
 ## Adding a channel, model or host
 

@@ -86,6 +86,15 @@ describe("the Cloudflare host", () => {
     await env.DB.prepare("DELETE FROM agent_audit").run();
   });
 
+  it("serves the admin UI, which holds nothing secret", async () => {
+    const page = await SELF.fetch("https://agent/admin");
+    expect(page.url).toBe("https://agent/admin/");
+    const html = await page.text();
+    expect(html).toContain('content="/api/v1"');
+    expect(html).not.toContain(env.AGENT_ADMIN_TOKEN);
+    expect((await SELF.fetch("https://agent/admin/app.js")).headers.get("content-type")).toContain("text/javascript");
+  });
+
   it("runs a queued job on D1: thread, reply and audit", async () => {
     const message = question("ping");
     const job: Job = {
