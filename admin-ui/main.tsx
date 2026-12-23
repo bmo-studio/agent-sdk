@@ -2,6 +2,7 @@ import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView } from "./api.js";
 import { formatDuration, formatTime, timingText } from "./format.js";
+import { PromptPage, type PromptDraft } from "./prompt-page.js";
 import { ScheduleForm } from "./schedule-form.js";
 import { Badges, Confirm, messageOf, Problem, Status, useLoad } from "./ui.js";
 
@@ -9,18 +10,19 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-function useRoute(): string | undefined {
-  const read = () => /^#\/schedules\/(.+)$/.exec(location.hash)?.[1];
-  const [id, setId] = useState(read);
+function useRoute(): { page: "prompt" | "schedules"; id?: string | undefined } {
+  const [hash, setHash] = useState(location.hash);
   useEffect(() => {
-    const update = () => setId(read());
+    const update = () => setHash(location.hash);
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
   }, []);
+  if (hash === "#/prompt") return { page: "prompt" };
+  const id = /^#\/schedules\/(.+)$/.exec(hash)?.[1];
   try {
-    return id && decodeURIComponent(id);
+    return { page: "schedules", id: id && decodeURIComponent(id) };
   } catch {
-    return undefined;
+    return { page: "schedules" };
   }
 }
 
@@ -317,7 +319,8 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
 function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () => void; onExpired: () => void }) {
   const api = useMemo(() => createApi(token, onExpired), [token]);
   const info = useLoad(api.info, "info");
-  const id = useRoute();
+  const { page: route, id } = useRoute();
+  const [draft, setDraft] = useState<PromptDraft>();
   const [notice, setNotice] = useState<{ text: string }>();
   useEffect(() => {
     if (!notice) return;
@@ -332,10 +335,20 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
     <>
       <header>
         <strong>{info.data?.name ?? "Agent admin"}</strong>
+        <nav>
+          <a href="#/" aria-current={route === "schedules" ? "page" : undefined}>
+            Schedules
+          </a>
+          <a href="#/prompt" aria-current={route === "prompt" ? "page" : undefined}>
+            Prompt
+          </a>
+        </nav>
         <button onClick={onSignOut}>Sign out</button>
       </header>
       {page ? (
-        id ? (
+        route === "prompt" ? (
+          <PromptPage api={api} draft={draft} setDraft={setDraft} notify={page.notify} />
+        ) : id ? (
           <Detail key={id} id={id} {...page} />
         ) : (
           <List {...page} />

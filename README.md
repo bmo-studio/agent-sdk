@@ -239,6 +239,26 @@ with the history, so tool calls keep the reasoning that led to them. A refusal o
 `refusal`, `max_output_tokens` as `max_tokens`. A 429 or 5xx is retried twice, after 1 s and 2 s
 (`retries`, `retryDelayMs`).
 
+## Prompt
+
+`prompt` in `defineAgent` is either a string, fixed in code, or an object that people can change through the admin
+API and UI:
+
+```ts
+prompt: {
+  default: "You answer questions about {{product}}. Tables you can read:\n{{tables}}",
+  variables: { product: "Acme", tables: readableTables() },
+}
+```
+
+The `default` is used until someone saves another text. From then on the saved text is used, from the next question
+and across deploys, and changes to `default` have no effect until someone goes back to it. `{{name}}` is replaced by
+that variable from code, so generated parts stay current in an edited prompt. The admin API shows the variables'
+values, so put nothing secret in them.
+
+Editing the prompt does not change the SDK's own rules, `access`, the tools or the limits. It does change how the
+agent behaves for everyone, so whoever holds the admin token can steer it.
+
 ## Schedules
 
 A schedule runs a prompt on a timetable and posts the answer in a channel. They are off unless
@@ -276,6 +296,9 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | Method and path | Does |
 | --- | --- |
 | `GET /agent` | the agent's name, channels, schedule settings and the tools a schedule may use |
+| `GET /prompt` | the system prompt in use, its version, the default from code and the variables |
+| `PUT /prompt` | saves `{ text, version }`: `version` is the one the edit started from (409 if it is no longer the latest), `text: null` goes back to the default |
+| `GET /prompt/history` | the saved versions, newest first |
 | `GET /schedules` | every schedule, whatever its source |
 | `POST /schedules` | creates one: `{ name, channelId, prompt, tools, cron, timezone?, quiet?, enabled? }` |
 | `POST /schedules/preview` | the next run times of `{ cron, timezone?, count? }` |
@@ -287,12 +310,12 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 Code schedules can be paused, resumed and run, but not edited or deleted (409); chat schedules can be
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
 404 for an unknown schedule (or when no token is set), 409 for a conflict or when schedules are off, and 422
-with the problem per field. Every change is audited as `schedule_change`.
+with the problem per field. Changes are audited as `schedule_change` and `prompt_change`.
 
 ### Admin UI
 
-The Cloudflare host serves a page at `/admin` for the schedules: list, create, edit, pause, resume, run, delete and
-run history. It is on when the admin token is set, and people sign in with that token. The token stays in the browser
+The Cloudflare host serves a page at `/admin` for the schedules (list, create, edit, pause, resume, run, delete and
+run history) and for the system prompt (edit, version history, back to the default). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
 

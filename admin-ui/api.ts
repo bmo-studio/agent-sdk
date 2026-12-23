@@ -1,6 +1,7 @@
+import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
 import type { AgentInfo, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
 
-export type { AgentInfo, ScheduleRunView, ScheduleView };
+export type { AgentInfo, PromptVersionView, PromptView, ScheduleRunView, ScheduleView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -59,6 +60,9 @@ export function createApi(token: string, onUnauthorized: () => void) {
     update: (id: string, changes: ScheduleUpdate) => call<ScheduleView>("PATCH", at(id), changes),
     remove: (id: string) => call<void>("DELETE", at(id)),
     setEnabled: (id: string, enabled: boolean) => call<ScheduleView>("POST", `${at(id)}/${enabled ? "resume" : "pause"}`),
+    prompt: () => call<PromptView>("GET", "/prompt"),
+    promptHistory: async () => (await call<{ versions: PromptVersionView[] }>("GET", "/prompt/history")).versions,
+    savePrompt: (text: string | null, version: number) => call<PromptView>("PUT", "/prompt", { text, version }),
     run: (id: string) => call<unknown>("POST", `${at(id)}/run`),
   };
 }

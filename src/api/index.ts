@@ -8,6 +8,7 @@ export type {
   ScheduleUpdate,
   ScheduleView,
 } from "../runtime/schedule-service.js";
+export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
 
 export interface AdminApiOptions {
   /** The bearer token callers must send; the API answers nothing without one of at least 32 characters. */
@@ -85,6 +86,7 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET /agent`: name, channels, schedule settings and the tools a schedule may use
  * - `GET /schedules`, `POST /schedules`, `POST /schedules/preview` (next run times of a cron)
  * - `GET|PATCH|DELETE /schedules/:id`, `POST /schedules/:id/pause|resume|run`, `GET /schedules/:id/runs`
+ * - `GET|PUT /prompt`, `GET /prompt/history`: the system prompt and its saved versions
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
  * the audit log (default "api").
@@ -102,7 +104,7 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
     return {
       "access-control-allow-origin": origin,
       "access-control-allow-headers": "authorization, content-type, x-agent-actor",
-      "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
+      "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
       "access-control-max-age": "600",
       vary: "Origin",
     };
@@ -121,6 +123,16 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
     if (resource === "agent" && id === undefined) {
       only("GET");
       return json(200, await schedules.info());
+    }
+    if (resource === "prompt" && action === undefined) {
+      if (id === undefined) {
+        only("GET", "PUT");
+        return json(200, method === "GET" ? await runtime.prompt.get() : await runtime.prompt.update(await readJson(request), actor));
+      }
+      if (id === "history") {
+        only("GET");
+        return json(200, { versions: await runtime.prompt.history() });
+      }
     }
     if (resource !== "schedules") throw new ScheduleError("not_found", "no such route");
 
