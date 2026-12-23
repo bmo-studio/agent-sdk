@@ -1,0 +1,55 @@
+import cronstrue from "cronstrue";
+import type { ScheduleRunView, ScheduleView } from "./api.js";
+
+export function cronText(cron: string): string | undefined {
+  try {
+    return cronstrue.toString(cron, { use24HourTimeFormat: true });
+  } catch {
+    return undefined;
+  }
+}
+
+export function timingText(schedule: ScheduleView): string {
+  if (schedule.cron) return cronText(schedule.cron) ?? schedule.cron;
+  if (schedule.everyMinutes) return `Every ${Math.round(schedule.everyMinutes / 60)} hours`;
+  return "—";
+}
+
+export function formatTime(iso: string | null, timeZone?: string | null): string {
+  if (!iso) return "—";
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    ...(timeZone ? { timeZone } : {}),
+  }).format(new Date(iso));
+}
+
+export function formatDuration(run: ScheduleRunView): string {
+  if (!run.finishedAt) return "—";
+  const seconds = Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+export const SOURCES: Record<ScheduleView["source"], string> = { code: "In code", api: "Made here", chat: "From chat" };
+
+export const STATUSES: Record<ScheduleRunView["status"], string> = {
+  running: "Running",
+  posted: "Posted",
+  quiet: "Nothing to report",
+  refused: "Refused",
+  failed: "Failed",
+};
+
+export const PRESETS = [
+  { label: "Every hour", cron: "0 * * * *" },
+  { label: "Daily 09:00", cron: "0 9 * * *" },
+  { label: "Weekdays 09:00", cron: "0 9 * * 1-5" },
+  { label: "Mondays 09:00", cron: "0 9 * * 1" },
+];
+
+export const TIME_ZONES = Intl.supportedValuesOf("timeZone");

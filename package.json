@@ -26,6 +26,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./admin": {
+      "types": "./dist/admin/index.d.ts",
+      "import": "./dist/admin/index.js"
+    },
     "./api": {
       "types": "./dist/api/index.d.ts",
       "import": "./dist/api/index.js"
@@ -62,8 +66,9 @@
     "access": "public"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.build.cloudflare.json && node scripts/migrations.mjs",
-    "typecheck": "tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.json",
+    "build": "npm run build:admin-ui && rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.build.cloudflare.json && node scripts/migrations.mjs",
+    "build:admin-ui": "node scripts/admin-ui.mjs",
+    "typecheck": "tsc -p admin-ui/tsconfig.json && tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run && vitest run --config vitest.workers.config.ts",
     "test:workers": "vitest run --config vitest.workers.config.ts",
@@ -92,7 +97,10 @@
     "@types/pg": "^8.23.1",
     "@vitest/runner": "^4.1.12",
     "@vitest/snapshot": "^4.1.12",
+    "cronstrue": "^3.71.0",
+    "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
+    "preact": "^11.3.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.76.0",
     "vitest": "^4.1.12",

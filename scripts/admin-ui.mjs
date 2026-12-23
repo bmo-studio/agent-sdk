@@ -1,0 +1,35 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import process from "node:process";
+import { fileURLToPath, URL } from "node:url";
+import { build } from "esbuild";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const TARGET = `${root}src/admin/assets.generated.ts`;
+
+/** The UI as a module of strings, so a Worker that bundles the SDK's source needs no asset step. */
+export async function generate() {
+  const { outputFiles } = await build({
+    absWorkingDir: root,
+    entryPoints: { "app.js": "admin-ui/main.tsx", "app.css": "admin-ui/app.css" },
+    outdir: "out",
+    entryNames: "[name]",
+    bundle: true,
+    minify: true,
+    write: false,
+    format: "esm",
+    target: "es2023",
+    charset: "utf8",
+    legalComments: "inline",
+    jsx: "automatic",
+    jsxImportSource: "preact",
+    tsconfigRaw: {},
+  });
+  const text = (extension) => outputFiles.find((file) => file.path.endsWith(extension)).text;
+  const assets = { html: readFileSync(`${root}admin-ui/index.html`, "utf8"), js: text(".js"), css: text(".css") };
+  const lines = Object.entries(assets).map(([name, value]) => `export const ${name} = ${JSON.stringify(value)};\n`);
+  return `// Generated from admin-ui/ by \`npm run build:admin-ui\`. Do not edit.\n${lines.join("")}`;
+}
+
+export const current = () => readFileSync(TARGET, "utf8");
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) writeFileSync(TARGET, await generate());
