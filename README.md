@@ -326,9 +326,9 @@ the secret. The audit log records every change made here as `admin-ui`, not who 
 On another host, `createAdminUi({ basePath?, apiBasePath? })` from `@bmo-studio/agent-sdk/admin` returns a handler
 over `Request` and `Response`, like `createAdminApi`.
 
-The source is `admin-ui/` (Preact). After a change run `npm run build:admin-ui` and commit
-`src/admin/assets.generated.ts`: the SDK can be bundled from source, so the built page is checked in, and a test fails
-when it is out of date.
+The source is `admin-ui/` (Preact). `npm install` and `npm ci` build it into `src/admin/assets.generated.ts`, which git
+ignores and which bundling the SDK from source needs. After a change run `npm run build:admin-ui`; a test fails when the
+built page is out of date.
 
 ## Adding a channel, model or host
 

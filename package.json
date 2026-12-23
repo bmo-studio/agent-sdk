@@ -68,6 +68,7 @@
   "scripts": {
     "build": "npm run build:admin-ui && rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.build.cloudflare.json && node scripts/migrations.mjs",
     "build:admin-ui": "node scripts/admin-ui.mjs",
+    "prepare": "npm run build:admin-ui",
     "typecheck": "tsc -p admin-ui/tsconfig.json && tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run && vitest run --config vitest.workers.config.ts",
