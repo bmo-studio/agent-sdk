@@ -18,6 +18,7 @@ The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/test
 ```
 src/
   ports.ts            the eight ports a host implements
+  api/                the management REST API (schedules), over web-standard Request and Response
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
   models/             ModelClient, modelFromConfig, models/claude and models/openai
   channels/           channels/discord
@@ -69,7 +70,21 @@ export const agent = defineAgent({
   policy: {
     limits: { steps: 8, questionsPerHour: 20, maxTokens: 200_000 },
   },
-  schedules: { enabled: true, tools: ["query_app_db", "analytics"] },
+  schedules: {
+    enabled: true,
+    tools: ["query_app_db", "analytics"],
+    timezone: "Asia/Ho_Chi_Minh",
+    definitions: [
+      {
+        key: "weekly-signups",
+        name: "Weekly sign-ups",
+        cron: "0 9 * * 1", // Mondays 09:00 in `timezone`
+        channel: "234567890123456789",
+        prompt: "How many people signed up last week, and how does it compare with the week before?",
+        tools: ["query_app_db"],
+      },
+    ],
+  },
   audit: { retentionDays: 30 },
 });
 ```
@@ -166,7 +181,9 @@ model can read any of the Worker's secrets; tools get only `bindings.secrets`.
   `McpContainer`, with internet off except `allowedHosts` and no route other than the binding. The Worker must
   export `ContainerProxy` (re-exported from `hosts/cloudflare`): `allowedHosts` routes the container's outbound
   traffic through it, and without it every container start fails.
-- The Worker's own `fetch` answers only `/health`.
+- The Worker's own `fetch` answers `/health` and, once the `AGENT_ADMIN_TOKEN` secret holds a token of at least
+  32 characters, the management API under `/api/v1` (see Schedules). `createWorker(agent, { api: { tokenSecret,
+  corsOrigins } })` renames the secret or lets a browser UI call it; `api: false` turns it off.
 
 ### Discord channel
 
@@ -220,6 +237,52 @@ with the history, so tool calls keep the reasoning that led to them. A refusal o
 `refusal`, `max_output_tokens` as `max_tokens`. A 429 or 5xx is retried twice, after 1 s and 2 s
 (`retries`, `retryDelayMs`).
 
+## Schedules
+
+A schedule runs a prompt on a timetable and posts the answer in a channel. They are off unless
+`schedules.enabled` is true, and a run may only use tools listed in `schedules.tools`. Schedules come from
+three places, all in one table:
+
+| Source | Made by | Timing | Ends |
+| --- | --- | --- | --- |
+| `code` | `schedules.definitions`, matched on every tick: added, updated, removed | cron | never; delete the definition |
+| `api` | the REST API | cron | never; delete it |
+| `chat` | `schedule_create` in a thread (the asker confirms); `schedules.chat: false` leaves these tools out | every 1 to 168 hours | after 30 days |
+
+- **Cron**: five fields (`minute hour day month weekday`, with ranges, steps, lists and names), read in
+  `timezone` (IANA, default `schedules.timezone`, itself default `UTC`) with DST handled. Runs closer together
+  than `schedules.minIntervalMinutes` (default 60) are refused. A run that was missed, while the Worker was
+  down or the schedule paused, is skipped, not caught up.
+- **Quiet**: with `quiet: true`, the model is told to answer `NOTHING_TO_REPORT` when nothing needs attention,
+  and then nothing is posted. Use it for "ping us only if something needs action" reports.
+- **Who runs it**: a chat schedule runs as its creator and counts against their hourly limit. API and code
+  schedules run as the schedule itself, share `schedules.maxRunsPerDay` (default 24), and drop tools that need
+  Confirm, since nobody is there to click.
+- **Every run** re-checks that its channel (or the thread's parent) is still in `access.channels`, and is kept
+  in a run history (`posted`, `quiet`, `refused`, `failed`) with the audit rows.
+
+### Management API
+
+`createAdminApi(runtime, { token, corsOrigins? })` from `@bmo-studio/agent-sdk/api` (the Cloudflare host
+mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Response`. Every call needs
+`Authorization: Bearer <token>`; `X-Agent-Actor: <name>` records who acted in the audit log (default `api`).
+
+| Method and path | Does |
+| --- | --- |
+| `GET /agent` | the agent's name, channels, schedule settings and the tools a schedule may use |
+| `GET /schedules` | every schedule, whatever its source |
+| `POST /schedules` | creates one: `{ name, channelId, prompt, tools, cron, timezone?, quiet?, enabled? }` |
+| `POST /schedules/preview` | the next run times of `{ cron, timezone?, count? }` |
+| `GET`, `PATCH`, `DELETE /schedules/:id` | reads, changes any field of, or deletes an API schedule |
+| `POST /schedules/:id/pause`, `/resume` | stops and restarts it; a resumed schedule starts from now |
+| `POST /schedules/:id/run` | queues a run now, paused or not (202) |
+| `GET /schedules/:id/runs?limit=` | its latest runs, newest first |
+
+Code schedules can be paused, resumed and run, but not edited or deleted (409); chat schedules can be
+deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
+404 for an unknown schedule (or when no token is set), 409 for a conflict or when schedules are off, and 422
+with the problem per field. Every change is audited as `schedule_change`.
+
 ## Adding a channel, model or host
 
 - **Model:** implement `ModelClient.complete(request)`: map the neutral messages (text, image URLs, tool
@@ -246,7 +309,8 @@ Always on; nothing in `defineAgent` turns them off.
 | Result size | Every tool result is cut to `resultRows` (200) rows and `resultBytes` (16 KiB) before the model sees it, with a note saying what was cut. |
 | Mentions | Every send and edit pings no one (on Discord, `allowed_mentions: { parse: [] }`), and `@everyone`/`@here` are defused in the text too. |
 | Confirm | A tool with `approval: "confirm"` (and every MCP tool not listed in `read`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
-| Schedules | Off by default. When on, `schedule_create` (itself a confirmed write) makes schedules that use only `schedules.tools`, run at most hourly, expire after 30 days and count against the creator's hourly limit. Scheduled runs get no schedule tools. |
+| Schedules | Off by default. Runs use only `schedules.tools`, never the schedule tools, at most every `minIntervalMinutes` (chat schedules hourly). A chat schedule (`schedule_create`, itself confirmed) expires after 30 days and counts against its creator's hourly limit; API and code schedules share `maxRunsPerDay` and get no Confirm tools. Every run re-checks its channel against `access`. |
+| Admin API | Answers nothing until a bearer token of 32+ characters is set; compares it in constant time; the token is not one of the tools' secrets. |
 | Audit | A row for every message, tool call (with arguments), refusal, confirmation and reply, purged after `retentionDays`. |
 | Model input | Only the prompt, the thread and tool results. Secrets, ids and configuration stay out of the context. |
 

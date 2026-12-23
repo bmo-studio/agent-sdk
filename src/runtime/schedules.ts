@@ -31,15 +31,19 @@ export function scheduleTools(store: AgentStore, allowed: string[]): Tool[] {
         const id = randomId();
         await store.createSchedule({
           id,
+          name: input.prompt.slice(0, 100),
+          source: "chat",
           creatorId: ctx.asker.id,
           creatorName: ctx.asker.name,
           channelId: ctx.channelId,
+          homeChannelId: ctx.homeChannelId ?? ctx.channelId,
           prompt: input.prompt,
           tools: [...new Set(input.tools)],
           everyMinutes: input.everyHours * 60,
           nextRunAt: now + input.everyHours * 3600_000,
           expiresAt: now + SCHEDULE_TTL_MS,
           createdAt: now,
+          createdBy: ctx.asker.id,
         });
         return { created: id, firstRunAt: new Date(now + input.everyHours * 3600_000).toISOString() };
       },

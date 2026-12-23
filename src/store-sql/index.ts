@@ -10,6 +10,7 @@ export type AuditKind =
   | "confirmation"
   | "reply"
   | "schedule"
+  | "schedule_change"
   | "error";
 
 export interface AuditRow {
@@ -28,6 +29,8 @@ export interface Confirmation {
   askerId: string;
   askerName: string;
   channelId: string;
+  /** The listed channel `channelId` is or sits under; null for confirmations from before it was kept. */
+  homeChannelId: string | null;
   messageId: string | null;
   tool: string;
   input: unknown;
@@ -38,17 +41,58 @@ export interface Confirmation {
   expiresAt: number;
 }
 
+export type ScheduleSource = "chat" | "api" | "code";
+
 export interface Schedule {
   id: string;
+  /** A label for people; chat schedules created before names existed have "". */
+  name: string;
+  source: ScheduleSource;
   creatorId: string;
   creatorName: string;
+  /** Where runs post: a channel, or the thread a chat schedule was made in. */
   channelId: string;
+  /** The listed channel that `channelId` is or sits under; every run re-checks it against `access`. */
+  homeChannelId: string;
   prompt: string;
   tools: string[];
+  /** Minutes between runs of an interval schedule; 0 when `cron` sets the times. */
   everyMinutes: number;
+  cron: string | null;
+  timezone: string | null;
+  /** Post nothing when the run finds nothing to report. */
+  quiet: boolean;
+  enabled: boolean;
   nextRunAt: number;
+  /** When the schedule ends; 0 for never. */
   expiresAt: number;
   createdAt: number;
+  createdBy: string | null;
+  updatedAt: number;
+  lastRunAt: number | null;
+  lastStatus: ScheduleRunStatus | null;
+}
+
+/** What `createSchedule` needs: the options default to an enabled, unnamed chat interval schedule. */
+export type NewSchedule = Pick<Schedule, "id" | "creatorId" | "creatorName" | "channelId" | "prompt" | "tools" | "everyMinutes" | "nextRunAt" | "expiresAt" | "createdAt"> &
+  Partial<Pick<Schedule, "name" | "source" | "homeChannelId" | "cron" | "timezone" | "quiet" | "enabled" | "createdBy">>;
+
+/** The fields an update may change. */
+export type ScheduleChanges = Partial<Pick<Schedule, "name" | "channelId" | "homeChannelId" | "prompt" | "tools" | "everyMinutes" | "cron" | "timezone" | "quiet" | "enabled" | "nextRunAt">>;
+
+export type ScheduleRunStatus = "running" | "posted" | "quiet" | "refused" | "failed";
+export type ScheduleTrigger = "cron" | "manual";
+
+export interface ScheduleRun {
+  id: string;
+  scheduleId: string;
+  runAt: number;
+  trigger: ScheduleTrigger;
+  status: ScheduleRunStatus;
+  startedAt: number;
+  finishedAt: number | null;
+  /** The refusal reason, the error, or the start of the posted reply. */
+  detail: string | null;
 }
 
 const applied = new WeakSet<SqlStore>();
@@ -76,6 +120,7 @@ function toConfirmation(row: Row): Confirmation {
     askerId: str(row.asker_id),
     askerName: str(row.asker_name),
     channelId: str(row.channel_id),
+    homeChannelId: row.home_channel_id == null ? null : str(row.home_channel_id),
     messageId: row.message_id == null ? null : str(row.message_id),
     tool: str(row.tool),
     input: JSON.parse(str(row.input)),
@@ -88,19 +133,50 @@ function toConfirmation(row: Row): Confirmation {
 }
 
 function toSchedule(row: Row): Schedule {
+  const channelId = str(row.channel_id);
   return {
     id: str(row.id),
+    name: row.name == null ? "" : str(row.name),
+    source: (row.source == null ? "chat" : str(row.source)) as ScheduleSource,
     creatorId: str(row.creator_id),
     creatorName: str(row.creator_name),
-    channelId: str(row.channel_id),
+    channelId,
+    homeChannelId: row.home_channel_id == null ? channelId : str(row.home_channel_id),
     prompt: str(row.prompt),
     tools: JSON.parse(str(row.tools)) as string[],
     everyMinutes: num(row.every_minutes),
+    cron: row.cron == null ? null : str(row.cron),
+    timezone: row.timezone == null ? null : str(row.timezone),
+    quiet: num(row.quiet ?? 0) === 1,
+    enabled: row.enabled == null ? true : num(row.enabled) === 1,
     nextRunAt: num(row.next_run_at),
     expiresAt: num(row.expires_at),
     createdAt: num(row.created_at),
+    createdBy: row.created_by == null ? null : str(row.created_by),
+    updatedAt: row.updated_at == null ? num(row.created_at) : num(row.updated_at),
+    lastRunAt: row.last_run_at == null ? null : num(row.last_run_at),
+    lastStatus: row.last_status == null ? null : (str(row.last_status) as ScheduleRunStatus),
   };
 }
+
+function toRun(row: Row): ScheduleRun {
+  return {
+    id: str(row.id),
+    scheduleId: str(row.schedule_id),
+    runAt: num(row.run_at),
+    trigger: str(row.trigger) as ScheduleTrigger,
+    status: str(row.status) as ScheduleRunStatus,
+    startedAt: num(row.started_at),
+    finishedAt: row.finished_at == null ? null : num(row.finished_at),
+    detail: row.detail == null ? null : str(row.detail),
+  };
+}
+
+const CONFIRMATION_SELECT = `SELECT c.*, h.home_channel_id
+  FROM agent_confirmations c LEFT JOIN agent_confirmation_homes h ON h.agent = c.agent AND h.id = c.id`;
+
+const SCHEDULE_SELECT = `SELECT s.*, o.name, o.source, o.home_channel_id, o.cron, o.timezone, o.quiet, o.enabled, o.created_by, o.updated_at, o.last_run_at, o.last_status
+  FROM agent_schedules s LEFT JOIN agent_schedule_options o ON o.agent = s.agent AND o.id = s.id`;
 
 /** The agent's state: rate limits, pending confirmations, schedules, jobs and audit. */
 export class AgentStore {
@@ -144,6 +220,11 @@ export class AgentStore {
     await this.sql.run("DELETE FROM agent_jobs WHERE agent = ? AND created_at < ?", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_questions WHERE agent = ? AND at < ?", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_confirmations WHERE agent = ? AND created_at < ? AND status <> 'pending'", [this.agent, before]);
+    await this.sql.run("DELETE FROM agent_schedule_runs WHERE agent = ? AND started_at < ?", [this.agent, before]);
+    await this.sql.run("DELETE FROM agent_confirmation_homes WHERE agent = ? AND id NOT IN (SELECT id FROM agent_confirmations WHERE agent = ?)", [
+      this.agent,
+      this.agent,
+    ]);
     return audit.changes;
   }
 
@@ -174,12 +255,15 @@ export class AgentStore {
     await this.sql.run("UPDATE agent_jobs SET status = ? WHERE agent = ? AND key = ?", [status, this.agent, key]);
   }
 
-  async createConfirmation(c: Omit<Confirmation, "status" | "messageId">): Promise<void> {
+  async createConfirmation(c: Omit<Confirmation, "status" | "messageId" | "homeChannelId"> & { homeChannelId?: string | null }): Promise<void> {
     await this.sql.run(
       `INSERT INTO agent_confirmations (agent, id, asker_id, asker_name, channel_id, tool, input, preview, scheduled, status, created_at, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
       [this.agent, c.id, c.askerId, c.askerName, c.channelId, c.tool, JSON.stringify(c.input ?? null), c.preview, c.scheduled ? 1 : 0, c.createdAt, c.expiresAt],
     );
+    if (c.homeChannelId) {
+      await this.sql.run("INSERT OR REPLACE INTO agent_confirmation_homes (agent, id, home_channel_id) VALUES (?, ?, ?)", [this.agent, c.id, c.homeChannelId]);
+    }
   }
 
   async setConfirmationMessage(id: string, messageId: string): Promise<void> {
@@ -187,7 +271,7 @@ export class AgentStore {
   }
 
   async getConfirmation(id: string): Promise<Confirmation | undefined> {
-    const [row] = await this.sql.all("SELECT * FROM agent_confirmations WHERE agent = ? AND id = ?", [this.agent, id]);
+    const [row] = await this.sql.all(`${CONFIRMATION_SELECT} WHERE c.agent = ? AND c.id = ?`, [this.agent, id]);
     return row ? toConfirmation(row) : undefined;
   }
 
@@ -204,11 +288,11 @@ export class AgentStore {
   }
 
   async expiredConfirmations(now: number): Promise<Confirmation[]> {
-    const rows = await this.sql.all("SELECT * FROM agent_confirmations WHERE agent = ? AND status = 'pending' AND expires_at <= ?", [this.agent, now]);
+    const rows = await this.sql.all(`${CONFIRMATION_SELECT} WHERE c.agent = ? AND c.status = 'pending' AND c.expires_at <= ?`, [this.agent, now]);
     return rows.map(toConfirmation);
   }
 
-  async createSchedule(schedule: Schedule): Promise<void> {
+  async createSchedule(schedule: NewSchedule): Promise<void> {
     await this.sql.run(
       `INSERT INTO agent_schedules (agent, id, creator_id, creator_name, channel_id, prompt, tools, every_minutes, next_run_at, expires_at, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -226,25 +310,102 @@ export class AgentStore {
         schedule.createdAt,
       ],
     );
+    await this.sql.run(
+      `INSERT INTO agent_schedule_options (agent, id, name, source, home_channel_id, cron, timezone, quiet, enabled, created_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        this.agent,
+        schedule.id,
+        schedule.name ?? "",
+        schedule.source ?? "chat",
+        schedule.homeChannelId ?? schedule.channelId,
+        schedule.cron ?? null,
+        schedule.timezone ?? null,
+        schedule.quiet ? 1 : 0,
+        schedule.enabled === false ? 0 : 1,
+        schedule.createdBy ?? null,
+        schedule.createdAt,
+      ],
+    );
   }
 
   async getSchedule(id: string): Promise<Schedule | undefined> {
-    const [row] = await this.sql.all("SELECT * FROM agent_schedules WHERE agent = ? AND id = ?", [this.agent, id]);
+    const [row] = await this.sql.all(`${SCHEDULE_SELECT} WHERE s.agent = ? AND s.id = ?`, [this.agent, id]);
     return row ? toSchedule(row) : undefined;
   }
 
   async schedulesBy(creatorId: string): Promise<Schedule[]> {
-    const rows = await this.sql.all("SELECT * FROM agent_schedules WHERE agent = ? AND creator_id = ? ORDER BY created_at", [this.agent, creatorId]);
+    const rows = await this.sql.all(`${SCHEDULE_SELECT} WHERE s.agent = ? AND s.creator_id = ? ORDER BY s.created_at`, [this.agent, creatorId]);
     return rows.map(toSchedule);
   }
 
-  async deleteSchedule(id: string, creatorId: string): Promise<boolean> {
-    const result = await this.sql.run("DELETE FROM agent_schedules WHERE agent = ? AND id = ? AND creator_id = ?", [this.agent, id, creatorId]);
+  async allSchedules(): Promise<Schedule[]> {
+    const rows = await this.sql.all(`${SCHEDULE_SELECT} WHERE s.agent = ? ORDER BY s.created_at, s.rowid`, [this.agent]);
+    return rows.map(toSchedule);
+  }
+
+  /** Deletes a schedule; with `creatorId`, only if it is that creator's. */
+  async deleteSchedule(id: string, creatorId?: string): Promise<boolean> {
+    const result =
+      creatorId === undefined
+        ? await this.sql.run("DELETE FROM agent_schedules WHERE agent = ? AND id = ?", [this.agent, id])
+        : await this.sql.run("DELETE FROM agent_schedules WHERE agent = ? AND id = ? AND creator_id = ?", [this.agent, id, creatorId]);
+    if (result.changes > 0) await this.sql.run("DELETE FROM agent_schedule_options WHERE agent = ? AND id = ?", [this.agent, id]);
     return result.changes > 0;
   }
 
+  /** Writes the changed fields; the options row is created for a schedule from before it existed. */
+  async updateSchedule(id: string, changes: ScheduleChanges, at: number): Promise<boolean> {
+    const current = await this.getSchedule(id);
+    if (!current) return false;
+    const next = { ...current, ...changes };
+    await this.sql.run("UPDATE agent_schedules SET channel_id = ?, prompt = ?, tools = ?, every_minutes = ?, next_run_at = ? WHERE agent = ? AND id = ?", [
+      next.channelId,
+      next.prompt,
+      JSON.stringify(next.tools),
+      next.everyMinutes,
+      next.nextRunAt,
+      this.agent,
+      id,
+    ]);
+    await this.sql.run(
+      `INSERT INTO agent_schedule_options (agent, id, name, source, home_channel_id, cron, timezone, quiet, enabled, created_by, updated_at, last_run_at, last_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (agent, id) DO UPDATE SET name = excluded.name, home_channel_id = excluded.home_channel_id, cron = excluded.cron,
+         timezone = excluded.timezone, quiet = excluded.quiet, enabled = excluded.enabled, updated_at = excluded.updated_at`,
+      [
+        this.agent,
+        id,
+        next.name,
+        next.source,
+        next.homeChannelId,
+        next.cron,
+        next.timezone,
+        next.quiet ? 1 : 0,
+        next.enabled ? 1 : 0,
+        next.createdBy,
+        at,
+        next.lastRunAt,
+        next.lastStatus,
+      ],
+    );
+    return true;
+  }
+
+  async countSchedules(source: ScheduleSource): Promise<number> {
+    const [row] = await this.sql.all<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM agent_schedules s LEFT JOIN agent_schedule_options o ON o.agent = s.agent AND o.id = s.id WHERE s.agent = ? AND COALESCE(o.source, 'chat') = ?",
+      [this.agent, source],
+    );
+    return num(row?.n ?? 0);
+  }
+
+  /** Enabled schedules whose next run has come and that have not ended. */
   async dueSchedules(now: number): Promise<Schedule[]> {
-    const rows = await this.sql.all("SELECT * FROM agent_schedules WHERE agent = ? AND next_run_at <= ? AND expires_at > ?", [this.agent, now, now]);
+    const rows = await this.sql.all(
+      `${SCHEDULE_SELECT} WHERE s.agent = ? AND s.next_run_at <= ? AND (s.expires_at = 0 OR s.expires_at > ?) AND COALESCE(o.enabled, 1) = 1`,
+      [this.agent, now, now],
+    );
     return rows.map(toSchedule);
   }
 
@@ -260,7 +421,46 @@ export class AgentStore {
   }
 
   async deleteExpiredSchedules(now: number): Promise<number> {
-    const result = await this.sql.run("DELETE FROM agent_schedules WHERE agent = ? AND expires_at <= ?", [this.agent, now]);
+    const result = await this.sql.run("DELETE FROM agent_schedules WHERE agent = ? AND expires_at > 0 AND expires_at <= ?", [this.agent, now]);
+    if (result.changes > 0) {
+      await this.sql.run("DELETE FROM agent_schedule_options WHERE agent = ? AND id NOT IN (SELECT id FROM agent_schedules WHERE agent = ?)", [
+        this.agent,
+        this.agent,
+      ]);
+    }
     return result.changes;
+  }
+
+  async startRun(run: Omit<ScheduleRun, "status" | "finishedAt" | "detail">): Promise<void> {
+    await this.sql.run(
+      "INSERT INTO agent_schedule_runs (agent, id, schedule_id, run_at, trigger, status, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?)",
+      [this.agent, run.id, run.scheduleId, run.runAt, run.trigger, run.startedAt],
+    );
+  }
+
+  /** Records how a run ended, on the run and as the schedule's last status. */
+  async finishRun(run: { id: string; scheduleId: string; startedAt: number }, status: ScheduleRunStatus, detail: string | null, at: number): Promise<void> {
+    await this.sql.run("UPDATE agent_schedule_runs SET status = ?, finished_at = ?, detail = ? WHERE agent = ? AND id = ?", [
+      status,
+      at,
+      detail === null ? null : detail.slice(0, 1000),
+      this.agent,
+      run.id,
+    ]);
+    await this.sql.run("UPDATE agent_schedule_options SET last_run_at = ?, last_status = ? WHERE agent = ? AND id = ?", [
+      run.startedAt,
+      status,
+      this.agent,
+      run.scheduleId,
+    ]);
+  }
+
+  async scheduleRuns(scheduleId: string, limit = 50): Promise<ScheduleRun[]> {
+    const rows = await this.sql.all("SELECT * FROM agent_schedule_runs WHERE agent = ? AND schedule_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?", [
+      this.agent,
+      scheduleId,
+      limit,
+    ]);
+    return rows.map(toRun);
   }
 }

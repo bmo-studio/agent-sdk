@@ -65,6 +65,27 @@ describe("the Cloudflare host", () => {
     expect((await SELF.fetch("https://agent/anything")).status).toBe(404);
   });
 
+  it("serves the admin API on D1 behind the bearer token", async () => {
+    const auth = { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}`, "content-type": "application/json" };
+    expect((await SELF.fetch("https://agent/api/v1/agent")).status).toBe(401);
+    const info = await (await SELF.fetch("https://agent/api/v1/agent", { headers: auth })).json<{ name: string }>();
+    expect(info.name).toBe("echo");
+
+    const body = { name: "Weekly", channelId: echoAgent.access.channels[0], prompt: "echo hi", tools: ["echo"], cron: "0 9 * * 1", timezone: "Asia/Ho_Chi_Minh" };
+    const created = await SELF.fetch("https://agent/api/v1/schedules", { method: "POST", headers: auth, body: JSON.stringify(body) });
+    expect(created.status).toBe(201);
+    const { id } = await created.json<{ id: string }>();
+    const patched = await SELF.fetch(`https://agent/api/v1/schedules/${id}`, { method: "PATCH", headers: auth, body: JSON.stringify({ quiet: true }) });
+    expect(await patched.json()).toMatchObject({ id, quiet: true, cron: "0 9 * * 1" });
+    await SELF.fetch(`https://agent/api/v1/schedules/${id}/pause`, { method: "POST", headers: auth });
+    const list = await (await SELF.fetch("https://agent/api/v1/schedules", { headers: auth })).json<{ schedules: { id: string; enabled: boolean }[] }>();
+    expect(list.schedules).toEqual([expect.objectContaining({ id, enabled: false })]);
+    expect((await SELF.fetch(`https://agent/api/v1/schedules/${id}/runs`, { headers: auth })).status).toBe(200);
+    expect((await SELF.fetch(`https://agent/api/v1/schedules/${id}`, { method: "DELETE", headers: auth })).status).toBe(204);
+    // D1 is shared by the tests in this file.
+    await env.DB.prepare("DELETE FROM agent_audit").run();
+  });
+
   it("runs a queued job on D1: thread, reply and audit", async () => {
     const message = question("ping");
     const job: Job = {

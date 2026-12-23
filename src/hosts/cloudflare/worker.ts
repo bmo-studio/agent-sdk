@@ -5,6 +5,7 @@ import type { ChatConnection, Secrets, Tracer } from "../../ports.js";
 import type { Channel, ChannelSession } from "../../runtime/channel.js";
 import type { Agent } from "../../runtime/define.js";
 import type { Job } from "../../runtime/jobs.js";
+import { createAdminApi, type AdminApi } from "../../api/index.js";
 import { createRuntime, type Runtime } from "../../runtime/runtime.js";
 import { pgSource } from "../shared/pg.js";
 import { bindingServices, d1Store, durableKeyValue } from "./adapters.js";
@@ -19,6 +20,11 @@ export interface CreateWorkerOptions {
    */
   model?: ModelConfig | ((secrets: Secrets) => ModelClient);
   bindings?: CloudflareBindings;
+  /**
+   * The management REST API under `/api/v1` (see `createAdminApi`). It is on when the secret named by
+   * `tokenSecret` (default `AGENT_ADMIN_TOKEN`) holds a token of at least 32 characters; `false` turns it off.
+   */
+  api?: false | { tokenSecret?: string; corsOrigins?: string[] };
   tracer?: Tracer;
   log?: (line: string) => void;
 }
@@ -38,10 +44,14 @@ export interface AgentWorker {
  */
 export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentWorker {
   const log = options.log ?? ((line: string) => console.log(`${agent.name}: ${line}`));
-  let cached: { env: unknown; runtime: Runtime } | undefined;
+  let cached: { env: unknown; runtime: Runtime; api: AdminApi | undefined } | undefined;
 
   function runtimeFor(env: unknown): Runtime {
-    if (cached && cached.env === env) return cached.runtime;
+    return hostFor(env).runtime;
+  }
+
+  function hostFor(env: unknown): { runtime: Runtime; api: AdminApi | undefined } {
+    if (cached && cached.env === env) return cached;
     const config = hostConfig(env, options.bindings);
     const runtime = createRuntime(agent, {
       model:
@@ -56,8 +66,16 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
       ...(options.tracer ? { tracer: options.tracer } : {}),
       log,
     });
-    cached = { env, runtime };
-    return runtime;
+    const api =
+      options.api === false
+        ? undefined
+        : createAdminApi(runtime, {
+            token: config.hostSecrets.get(options.api?.tokenSecret ?? "AGENT_ADMIN_TOKEN"),
+            ...(options.api?.corsOrigins ? { corsOrigins: options.api.corsOrigins } : {}),
+            log,
+          });
+    cached = { env, runtime, api };
+    return cached;
   }
 
   function gatewayStub(env: unknown) {
@@ -134,9 +152,10 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
 
   return {
     Gateway,
-    async fetch(request) {
+    async fetch(request, env) {
       if (new URL(request.url).pathname === "/health") return Response.json({ agent: agent.name, ok: true });
-      return new Response("Not found", { status: 404 });
+      const response = await hostFor(env).api?.(request);
+      return response ?? new Response("Not found", { status: 404 });
     },
     async queue(batch, env) {
       const runtime = runtimeFor(env);
