@@ -1,10 +1,10 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView } from "./api.js";
-import { formatDuration, formatTime, timingText } from "./format.js";
+import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
+import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
 import { PromptPage, type PromptDraft } from "./prompt-page.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
-import { Badges, Confirm, messageOf, Problem, Status, useLoad } from "./ui.js";
+import { Confirm, Enabled, fontFor, Icon, messageOf, Page, Panel, Problem, Status, useLoad } from "./ui.js";
 
 const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
@@ -45,7 +45,10 @@ function SignIn(props: { expired: boolean; onSignIn: (token: string) => void }) 
   };
   return (
     <main class="sign-in">
-      <h1>Agent admin</h1>
+      <span class="tile brand">
+        <Icon name="brand" size={19} />
+      </span>
+      <h1>Agent Console</h1>
       <form noValidate onSubmit={(event) => void submit(event)}>
         <label>
           Admin token
@@ -67,54 +70,129 @@ interface PageProps {
   notify: (text: string) => void;
 }
 
+const needsAttention = (s: ScheduleView) => s.enabled && (s.lastStatus === "failed" || s.lastStatus === "refused");
+
+const FILTERS: Record<string, { label: string; keep: (schedule: ScheduleView) => boolean }> = {
+  all: { label: "All statuses", keep: () => true },
+  on: { label: "On", keep: (s) => s.enabled },
+  paused: { label: "Paused", keep: (s) => !s.enabled },
+  attention: { label: "Needs attention", keep: needsAttention },
+};
+
+const Stat = (props: { label: string; value: number | undefined; children: ComponentChildren }) => (
+  <div class="stat">
+    <dt>{props.label}</dt>
+    <dd>{props.value === undefined ? "—" : String(props.value).padStart(2, "0")}</dd>
+    {props.children}
+  </div>
+);
+
 function List({ api, info, notify }: PageProps) {
   const schedules = useLoad(api.list, "list");
   const [creating, setCreating] = useState(false);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const all = schedules.data;
+  const shown = all?.filter((s) => FILTERS[filter]!.keep(s) && s.name.toLowerCase().includes(search.trim().toLowerCase())) ?? [];
   return (
-    <main>
-      <div class="title">
-        <h1>Schedules</h1>
-        {info.schedules.enabled && (
+    <Page
+      title="Schedules"
+      hint={info.schedules.enabled ? "Review recurring agent runs and when they post." : "Schedules are off for this agent. Turn them on in its code."}
+      actions={
+        info.schedules.enabled && (
           <button class="primary" onClick={() => setCreating(true)}>
+            <Icon name="plus" />
             New schedule
           </button>
-        )}
-      </div>
-      {!info.schedules.enabled && <p class="muted">Schedules are off for this agent. Turn them on in its code.</p>}
+        )
+      }
+    >
       {schedules.error && <Problem>{schedules.error}</Problem>}
-      {!schedules.data && !schedules.error && <p class="muted">Loading schedules…</p>}
-      {schedules.data?.length === 0 && <p class="muted">No schedules yet.</p>}
-      {Boolean(schedules.data?.length) && (
-        <table>
-          <thead>
-            <tr>
-              <th>Schedule</th>
-              <th>Runs</th>
-              <th>Next run</th>
-              <th>Last run</th>
-            </tr>
-          </thead>
-          <tbody>
-            {schedules.data!.map((s) => (
-              <tr key={s.id}>
-                <td>
-                  <a href={linkTo(s.id)}>{s.name}</a>
-                  <Badges schedule={s} />
-                </td>
-                <td data-label="Runs">
-                  {timingText(s)}
-                  <span class="hint">{s.timezone}</span>
-                </td>
-                <td data-label="Next run">{s.enabled ? formatTime(s.nextRunAt, s.timezone) : "—"}</td>
-                <td data-label="Last run">
-                  <Status status={s.lastStatus} />
-                  {s.lastRunAt && <span class="hint">{formatTime(s.lastRunAt, s.timezone)}</span>}
-                </td>
+      <dl class="stats">
+        <Stat label="Total schedules" value={all?.length}>
+          <Icon name="layers" size={16} />
+        </Stat>
+        <Stat label="On" value={all?.filter((s) => s.enabled).length}>
+          <span class="good">
+            <Icon name="check" size={16} />
+          </span>
+        </Stat>
+        <Stat label="Needs attention" value={all?.filter(needsAttention).length}>
+          <span class="warn">
+            <Icon name="alert" size={16} />
+          </span>
+        </Stat>
+      </dl>
+      <Panel
+        title="All schedules"
+        count={all && shown.length}
+        actions={
+          <>
+            <label class="search">
+              <Icon name="search" size={16} />
+              <input type="search" aria-label="Search schedules" placeholder="Search…" value={search} onInput={(e) => setSearch(e.currentTarget.value)} />
+            </label>
+            <select aria-label="Status" value={filter} onChange={(e) => setFilter(e.currentTarget.value)}>
+              {Object.entries(FILTERS).map(([key, { label }]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </>
+        }
+      >
+        {!all && !schedules.error && <p class="empty">Loading schedules…</p>}
+        {all && shown.length === 0 && <p class="empty">{all.length ? "No schedule matches." : "No schedules yet."}</p>}
+        {shown.length > 0 && (
+          <table>
+            <thead>
+              <tr>
+                <th>Schedule</th>
+                <th>Status</th>
+                <th>Source</th>
+                <th>Next run</th>
+                <th>Last run</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+            </thead>
+            <tbody>
+              {shown.map((s) => (
+                <tr key={s.id}>
+                  <td>
+                    <div class="item">
+                      <span class="tile">
+                        <Icon name="schedule" />
+                      </span>
+                      <div>
+                        <a class={fontFor(s.name)} href={linkTo(s.id)}>
+                          {s.name}
+                        </a>
+                        <span class="hint">
+                          {timingText(s)}
+                          {s.timezone && ` · ${s.timezone}`}
+                        </span>
+                      </div>
+                    </div>
+                  </td>
+                  <td data-label="Status">
+                    <Enabled schedule={s} />
+                  </td>
+                  <td data-label="Source" class="muted">
+                    {SOURCES[s.source]}
+                  </td>
+                  <td data-label="Next run" class="muted">
+                    {s.enabled ? formatTime(s.nextRunAt, s.timezone) : "—"}
+                  </td>
+                  <td data-label="Last run">
+                    <Status status={s.lastStatus} />
+                    {s.lastRunAt && <span class="hint">{formatTime(s.lastRunAt, s.timezone)}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
       {creating && (
         <ScheduleForm
           api={api}
@@ -127,20 +205,20 @@ function List({ api, info, notify }: PageProps) {
           }}
         />
       )}
-    </main>
+    </Page>
   );
 }
 
 const Runs = ({ runs, timezone }: { runs: ScheduleRunView[]; timezone: string | null }) =>
   runs.length === 0 ? (
-    <p class="muted">This schedule has not run yet.</p>
+    <p class="empty">This schedule has not run yet.</p>
   ) : (
     <table>
       <thead>
         <tr>
           <th>Started</th>
           <th>Result</th>
-          <th>Started by</th>
+          <th class="fit">Started by</th>
           <th>Took</th>
           <th>Detail</th>
         </tr>
@@ -148,20 +226,20 @@ const Runs = ({ runs, timezone }: { runs: ScheduleRunView[]; timezone: string | 
       <tbody>
         {runs.map((run) => (
           <tr key={run.id}>
-            <td>{formatTime(run.startedAt, timezone)}</td>
+            <td class="fit">{formatTime(run.startedAt, timezone)}</td>
             <td data-label="Result">
               <Status status={run.status} />
             </td>
-            <td data-label="Started by">{run.trigger === "manual" ? "Run now" : "Schedule"}</td>
-            <td data-label="Took">{formatDuration(run)}</td>
+            <td data-label="Started by" class="fit">{run.trigger === "manual" ? "Run now" : "Schedule"}</td>
+            <td data-label="Took" class="fit">{formatDuration(run)}</td>
             <td data-label="Detail">
               {run.detail && run.detail.length > 140 ? (
-                <details>
+                <details class={fontFor(run.detail)}>
                   <summary>{run.detail.slice(0, 140)}…</summary>
                   {run.detail}
                 </details>
               ) : (
-                (run.detail ?? "—")
+                <span class={`detail ${fontFor(run.detail ?? "") ?? ""}`}>{run.detail ?? "—"}</span>
               )}
             </td>
           </tr>
@@ -195,14 +273,13 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
     return () => clearInterval(timer);
   }, [running, pollUntil]);
 
-  const back = <a href="#/">All schedules</a>;
+  const parent = { title: "Schedules", href: "#/" };
   const s = schedule.data;
   if (!s) {
     return (
-      <main>
-        {back}
+      <Page title="Schedule" parent={parent}>
         {schedule.error ? <Problem>{schedule.error}</Problem> : <p class="muted">Loading the schedule…</p>}
-      </main>
+      </Page>
     );
   }
 
@@ -220,71 +297,85 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   const close = () => setOpen(undefined);
 
   return (
-    <main>
-      {back}
-      <div class="title">
-        <div>
-          <h1>{s.name}</h1>
-          <Badges schedule={s} />
-        </div>
-        <div class="buttons">
+    <Page
+      title={s.name}
+      parent={parent}
+      hint={
+        <span class="badges">
+          <Enabled schedule={s} />
+          <span class="badge">{SOURCES[s.source]}</span>
+        </span>
+      }
+      actions={
+        <>
           <button disabled={busy} onClick={() => void toggle()}>
             {s.enabled ? "Pause" : "Resume"}
           </button>
-          <button onClick={() => setOpen("run")}>Run now</button>
           {s.editable && s.cron && <button onClick={() => setOpen("edit")}>Edit</button>}
           {s.source !== "code" && (
             <button class="danger" onClick={() => setOpen("delete")}>
               Delete
             </button>
           )}
-        </div>
-      </div>
+          <button class="primary" onClick={() => setOpen("run")}>
+            Run now
+          </button>
+        </>
+      }
+    >
       {schedule.error && <Problem>{schedule.error}</Problem>}
-      {s.source === "code" && <p class="muted">This schedule is defined in the agent's code. You can change its prompt, pause it and run it here, and change the rest there.</p>}
-      <dl>
-        <Fact label="Runs">
-          {timingText(s)}
-          {s.cron && <span class="hint code">{s.cron}</span>}
-        </Fact>
-        <Fact label="Next run">
-          {s.enabled ? formatTime(s.nextRunAt, s.timezone) : "Paused"}
-          <span class="hint">{s.timezone}</span>
-        </Fact>
-        <Fact label="Posts">{s.quiet ? "Only when something needs attention" : "After every run"}</Fact>
-        <Fact label="Channel">
-          <span class="code">{s.channelId}</span>
-        </Fact>
-        <Fact label="Tools">
-          <span class="code">{s.tools.join(", ")}</span>
-        </Fact>
-        <Fact label="Created">
-          {formatTime(s.createdAt, s.timezone)}
-          {s.createdBy && <span class="hint">by {s.createdBy}</span>}
-        </Fact>
-      </dl>
-      <div class="title section">
-        <div>
-          <h2>What the agent does</h2>
-          {s.codePrompt !== null && <p class="hint">Changed here. The prompt in the agent's code is not in use.</p>}
+      <Panel
+        title="Details"
+        hint={s.source === "code" && "This schedule is defined in the agent's code. You can change its prompt, pause it and run it here, and change the rest there."}
+      >
+        <dl class="facts">
+          <Fact label="Runs">
+            {timingText(s)}
+            {s.cron && <span class="hint code">{s.cron}</span>}
+          </Fact>
+          <Fact label="Next run">
+            {s.enabled ? formatTime(s.nextRunAt, s.timezone) : "Paused"}
+            <span class="hint">{s.timezone}</span>
+          </Fact>
+          <Fact label="Posts">{s.quiet ? "Only when something needs attention" : "After every run"}</Fact>
+          <Fact label="Channel">
+            <span class="code">{s.channelId}</span>
+          </Fact>
+          <Fact label="Tools">
+            <span class="code">{s.tools.join(", ")}</span>
+          </Fact>
+          <Fact label="Created">
+            {formatTime(s.createdAt, s.timezone)}
+            {s.createdBy && <span class="hint">by {s.createdBy}</span>}
+          </Fact>
+        </dl>
+      </Panel>
+      <Panel
+        title="What the agent does"
+        hint={s.codePrompt !== null && "Changed here. The prompt in the agent's code is not in use."}
+        actions={
+          s.source === "code" && (
+            <>
+              {s.codePrompt !== null && <button onClick={() => setOpen("code prompt")}>Use the prompt in code</button>}
+              <button onClick={() => setOpen("prompt")}>Edit prompt</button>
+            </>
+          )
+        }
+      >
+        <div class="panel-body">
+          <p class="prompt">{s.prompt}</p>
+          {s.codePrompt !== null && (
+            <details class="variable">
+              <summary>The prompt in code</summary>
+              <p class="prompt">{s.codePrompt}</p>
+            </details>
+          )}
         </div>
-        {s.source === "code" && (
-          <div class="buttons">
-            {s.codePrompt !== null && <button onClick={() => setOpen("code prompt")}>Use the prompt in code</button>}
-            <button onClick={() => setOpen("prompt")}>Edit prompt</button>
-          </div>
-        )}
-      </div>
-      <p class="prompt">{s.prompt}</p>
-      {s.codePrompt !== null && (
-        <details class="variable">
-          <summary>The prompt in code</summary>
-          <p class="prompt">{s.codePrompt}</p>
-        </details>
-      )}
-      <h2>Runs</h2>
-      {runs.error && <Problem>{runs.error}</Problem>}
-      {runs.data ? <Runs runs={runs.data} timezone={s.timezone} /> : !runs.error && <p class="muted">Loading runs…</p>}
+      </Panel>
+      <Panel title="Runs" count={runs.data?.length}>
+        {runs.error && <Problem>{runs.error}</Problem>}
+        {runs.data ? <Runs runs={runs.data} timezone={s.timezone} /> : !runs.error && <p class="empty">Loading runs…</p>}
+      </Panel>
 
       {open === "edit" && (
         <ScheduleForm
@@ -355,7 +446,7 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
           “{s.name}” will stop running and be deleted. This cannot be undone.
         </Confirm>
       )}
-    </main>
+    </Page>
   );
 }
 
@@ -364,6 +455,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
   const info = useLoad(api.info, "info");
   const { page: route, id } = useRoute();
   const [draft, setDraft] = useState<PromptDraft>();
+  const [menu, setMenu] = useState(false);
   const [notice, setNotice] = useState<{ text: string }>();
   useEffect(() => {
     if (!notice) return;
@@ -375,18 +467,36 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
   }, [info.data]);
   const page = info.data && { api, info: info.data, notify: (text: string) => setNotice({ text }) };
   return (
-    <>
+    <div class="shell">
       <header>
-        <strong>{info.data?.name ?? "Agent admin"}</strong>
-        <nav>
-          <a href="#/" aria-current={route === "schedules" ? "page" : undefined}>
-            Schedules
-          </a>
-          <a href="#/prompt" aria-current={route === "prompt" ? "page" : undefined}>
-            Prompt
-          </a>
-        </nav>
-        <button onClick={onSignOut}>Sign out</button>
+        <div class="workspace">
+          <span class="tile brand">
+            <Icon name="brand" size={19} />
+          </span>
+          <div>
+            <strong>Agent Console</strong>
+            <span class="hint">{info.data?.name ?? "…"}</span>
+          </div>
+          <button class="ghost menu" aria-label="Menu" aria-expanded={menu} aria-controls="menu" onClick={() => setMenu(!menu)}>
+            <Icon name="menu" />
+          </button>
+        </div>
+        <div id="menu" class={menu ? "open" : undefined}>
+          <nav aria-label="Sections" onClick={() => setMenu(false)}>
+            <a href="#/" aria-current={route === "schedules" ? "page" : undefined}>
+              <Icon name="schedule" />
+              Schedules
+            </a>
+            <a href="#/prompt" aria-current={route === "prompt" ? "page" : undefined}>
+              <Icon name="prompt" />
+              Prompt
+            </a>
+          </nav>
+          <button class="ghost" onClick={onSignOut}>
+            <Icon name="signOut" />
+            Sign out
+          </button>
+        </div>
       </header>
       {page ? (
         route === "prompt" ? (
@@ -402,7 +512,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
       <div class="notice" role="status">
         {notice && <span>{notice.text}</span>}
       </div>
-    </>
+    </div>
   );
 }
 

@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { ScheduleView } from "./api.js";
-import { SOURCES, STATUSES } from "./format.js";
+import { STATUSES } from "./format.js";
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -78,12 +78,68 @@ export const Problem = (props: { children: ComponentChildren }) => (
   </p>
 );
 
-export const Badges = ({ schedule }: { schedule: ScheduleView }) => (
-  <span class="badges">
-    <span class={`badge ${schedule.enabled ? "on" : "paused"}`}>{schedule.enabled ? "On" : "Paused"}</span>
-    <span class="badge">{SOURCES[schedule.source]}</span>
-  </span>
+const ICONS = {
+  alert: "M2 12h5l3-7 4 14 3-7h5",
+  brand: "m3 10 9-5 9 5-9 5zM3 14l9 5 9-5M3 17l9 5 9-5",
+  check: "m5 12 4 4L19 6",
+  chevron: "m9 6 6 6-6 6",
+  layers: "m3 8 9-5 9 5-9 5zm0 4 9 5 9-5m-18 4 9 5 9-5",
+  menu: "M4 6h16M4 12h16M4 18h16",
+  plus: "M12 5v14M5 12h14",
+  prompt: "M4 5h16M4 10h16M4 15h10M4 20h6",
+  schedule: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 3v4M8 3v4M3 10h18M9 15l2 2 4-4",
+  search: "M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM15 15l5 5",
+  signOut: "M14 4h5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-5M10 8l-4 4 4 4M6 12h10",
+};
+
+export const Icon = ({ name, size = 17 }: { name: keyof typeof ICONS; size?: number }) => (
+  <svg class="icon" aria-hidden="true" width={size} height={size} viewBox="0 0 24 24">
+    <path d={ICONS[name]} />
+  </svg>
 );
+
+/** The design's fonts only cover Latin-1. Text with other letters (Vietnamese) takes the system font whole, as mixing two within a word looks broken. */
+export const fontFor = (text: string) => (/[^\s\u0020-\u00ff\u2010-\u2026]/.test(text) ? "system" : undefined);
+
+export function Page(props: { title: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
+  return (
+    <main>
+      <nav class="crumbs" aria-label="Breadcrumb">
+        {props.parent ? <a href={props.parent.href}>{props.parent.title}</a> : <span>Workspace</span>}
+        <Icon name="chevron" size={13} />
+        <span class={fontFor(props.title)} aria-current="page">
+          {props.title}
+        </span>
+      </nav>
+      <div class="title">
+        <div>
+          <h1 class={fontFor(props.title)}>{props.title}</h1>
+          {props.hint && <div class="lead">{props.hint}</div>}
+        </div>
+        {props.actions && <div class="buttons">{props.actions}</div>}
+      </div>
+      {props.children}
+    </main>
+  );
+}
+
+export const Panel = (props: { title: string; count?: number | undefined; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) => (
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>
+          {props.title}
+          {props.count !== undefined && <span class="count">{props.count}</span>}
+        </h2>
+        {props.hint && <p class="hint">{props.hint}</p>}
+      </div>
+      {props.actions && <div class="buttons">{props.actions}</div>}
+    </div>
+    {props.children}
+  </section>
+);
+
+export const Enabled = ({ schedule }: { schedule: ScheduleView }) => <span class={`badge ${schedule.enabled ? "on" : ""}`}>{schedule.enabled ? "On" : "Paused"}</span>;
 
 export const Status = ({ status }: { status: ScheduleView["lastStatus"] }) =>
   status ? <span class={`badge ${status}`}>{STATUSES[status]}</span> : <span class="muted">Not run yet</span>;

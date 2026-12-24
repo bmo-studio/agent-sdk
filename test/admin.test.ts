@@ -11,7 +11,7 @@ describe("the admin UI", () => {
     expect((await generate()) === current()).toBe(true);
   });
 
-  it("serves its three files and leaves other paths to the host", async () => {
+  it("serves its page, script and stylesheet and leaves other paths to the host", async () => {
     expect(get("/admin")?.headers.get("location")).toBe("/admin/");
     for (const [path, type] of [["/admin/", "text/html"], ["/admin/app.js", "text/javascript"], ["/admin/app.css", "text/css"]] as const) {
       const response = get(path)!;
@@ -23,6 +23,18 @@ describe("the admin UI", () => {
     expect(get("/admin/", "POST")?.status).toBe(405);
     expect(get("/administrator")).toBeUndefined();
     expect(get("/api/v1/agent")).toBeUndefined();
+  });
+
+  it("serves the fonts its stylesheet uses, cached by content hash", async () => {
+    const css = await get("/admin/app.css")!.text();
+    const fonts = [...css.matchAll(/url\("?\.\/([^")]+\.woff2)"?\)/g)].map((match) => match[1]!);
+    expect(fonts.length).toBeGreaterThan(0);
+    for (const font of fonts) {
+      const response = get(`/admin/${font}`)!;
+      expect(response.headers.get("content-type")).toBe("font/woff2");
+      expect(response.headers.get("cache-control")).toContain("immutable");
+      expect(new TextDecoder().decode((await response.arrayBuffer()).slice(0, 4))).toBe("wOF2");
+    }
   });
 
   it("allows only its own scripts and calls, and no framing", async () => {
