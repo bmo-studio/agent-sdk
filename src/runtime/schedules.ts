@@ -8,11 +8,12 @@ export const MIN_SCHEDULE_HOURS = 1;
 export const MAX_SCHEDULES_PER_CREATOR = 10;
 export const SCHEDULE_TOOL_NAMES = new Set(["schedule_create", "schedule_list", "schedule_cancel"]);
 
-/** The built-in tools that manage schedules. They are never offered to a scheduled run. */
+/**
+ * The built-in tools that manage schedules. They are never offered to a scheduled run. `allowed` is what a run
+ * can use now; without any, no schedule can be made.
+ */
 export function scheduleTools(store: AgentStore, allowed: string[]): Tool[] {
-  if (!allowed.length) throw new Error("schedules.tools is empty");
-  const toolNames = z.enum(allowed as [string, ...string[]]);
-  return [
+  const create = (toolNames: z.ZodType<string>) =>
     defineTool({
       name: "schedule_create",
       description: `Creates a recurring run of a prompt, at most hourly, that ends after 30 days. It may use only these tools: ${allowed.join(", ")}. The asker must confirm it.`,
@@ -27,6 +28,8 @@ export function scheduleTools(store: AgentStore, allowed: string[]): Tool[] {
         if ((await store.schedulesBy(ctx.asker.id)).length >= MAX_SCHEDULES_PER_CREATOR) {
           return { error: `you already have ${MAX_SCHEDULES_PER_CREATOR} schedules; cancel one first` };
         }
+        const gone = input.tools.filter((name) => !allowed.includes(name));
+        if (gone.length) return { error: `not usable by a schedule any more: ${gone.join(", ")}` };
         const now = ctx.clock.now();
         const id = randomId();
         await store.createSchedule({
@@ -47,7 +50,9 @@ export function scheduleTools(store: AgentStore, allowed: string[]): Tool[] {
         });
         return { created: id, firstRunAt: new Date(now + input.everyHours * 3600_000).toISOString() };
       },
-    }),
+    });
+  return [
+    ...(allowed.length ? [create(z.enum(allowed as [string, ...string[]]))] : []),
     defineTool({
       name: "schedule_list",
       description: "Lists the asker's schedules.",

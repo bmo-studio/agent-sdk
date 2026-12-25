@@ -126,6 +126,15 @@ header {
   border-radius: 2px;
   background: var(--accent);
 }
+#menu .group .icon:last-child {
+  margin-left: auto;
+}
+#menu .group[aria-expanded="true"] .icon:last-child {
+  transform: rotate(90deg);
+}
+#capabilities a {
+  padding-left: 37px;
+}
 button.menu {
   display: none;
 }
@@ -185,6 +194,9 @@ main {
   gap: 12px;
   margin: 12px 0 20px;
 }
+.title > div:first-child {
+  flex: 1 1 420px;
+}
 h1 {
   margin: 0;
   font: 700 34px/1.05 Syne, system-ui, sans-serif;
@@ -198,6 +210,10 @@ h2 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+}
+h1.code {
+  font: 600 26px/1.2 var(--mono);
+  letter-spacing: normal;
 }
 .lead {
   margin-top: 10px;
@@ -286,6 +302,61 @@ a {
 }
 .panel-body {
   padding: 16px;
+}
+.panel-foot {
+  padding: 16px;
+  border-top: 1px solid var(--line);
+}
+.review {
+  display: grid;
+  gap: 16px;
+}
+.review p,
+.review ul {
+  margin: 4px 0 0;
+}
+.review > div > ul:not(.rows) {
+  padding-left: 20px;
+}
+.review .rows li {
+  padding: 12px 0;
+}
+form.panel-body > details .hint {
+  margin-top: 8px;
+}
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  align-items: start;
+  column-gap: 20px;
+}
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+}
+.rows li + li {
+  border-top: 1px solid var(--line);
+}
+.rows li > div {
+  flex: 1 1 320px;
+}
+.inputs {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 16px;
+}
+.inputs dt {
+  color: var(--ink);
 }
 .count {
   padding: 2px 8px;
@@ -408,6 +479,9 @@ input[type="checkbox"] {
   border-radius: 6px;
   appearance: none;
 }
+input[type="checkbox"]:disabled {
+  opacity: 0.4;
+}
 input[type="checkbox"]:checked {
   border-color: var(--accent);
   background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23142547' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center / 14px;
@@ -479,6 +553,17 @@ main > .problem {
 .panel > .problem {
   padding: 16px;
 }
+.caution {
+  display: block;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 11%, var(--surface));
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+.ask .caution {
+  margin-top: 12px;
+}
 dialog {
   width: min(680px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
@@ -541,6 +626,21 @@ tbody tr:hover {
   text-decoration: none;
 }
 .item a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.named {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.named a {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+.named a:hover {
   color: var(--accent);
   text-decoration: underline;
 }

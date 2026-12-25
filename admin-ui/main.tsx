@@ -2,16 +2,20 @@ import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
+import { McpPage, McpServerPage } from "./mcp-page.js";
 import { ModelPage } from "./model-page.js";
 import { PromptPage, type PromptDraft } from "./prompt-page.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
+import { missingFor, ToolPage, ToolsPage } from "./tools-page.js";
 import { Confirm, Enabled, fontFor, Icon, messageOf, Page, Panel, Problem, Status, useLoad } from "./ui.js";
 
 const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-function useRoute(): { page: "model" | "prompt" | "schedules"; id?: string | undefined } {
+type RoutePage = "mcp" | "model" | "prompt" | "schedules" | "tools";
+
+function useRoute(): { page: RoutePage; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
     const update = () => setHash(location.hash);
@@ -20,9 +24,9 @@ function useRoute(): { page: "model" | "prompt" | "schedules"; id?: string | und
   }, []);
   if (hash === "#/prompt") return { page: "prompt" };
   if (hash === "#/model") return { page: "model" };
-  const id = /^#\/schedules\/(.+)$/.exec(hash)?.[1];
+  const [, page = "schedules", id] = /^#\/(mcp|schedules|tools)(?:\/(.+))?$/.exec(hash) ?? [];
   try {
-    return { page: "schedules", id: id && decodeURIComponent(id) };
+    return { page: page as RoutePage, id: id && decodeURIComponent(id) };
   } catch {
     return { page: "schedules" };
   }
@@ -260,6 +264,7 @@ const Fact = (props: { label: string; children: ComponentChildren }) => (
 function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   const schedule = useLoad(() => api.get(id), id);
   const runs = useLoad(() => api.runs(id), id);
+  const tools = useLoad(api.tools, "tools");
   const [open, setOpen] = useState<"edit" | "prompt" | "code prompt" | "run" | "delete">();
   const [busy, setBusy] = useState(false);
   const [pollUntil, setPollUntil] = useState(0);
@@ -344,7 +349,18 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
             <span class="code">{s.channelId}</span>
           </Fact>
           <Fact label="Tools">
-            <span class="code">{s.tools.join(", ")}</span>
+            {s.tools.map((name) => {
+              const missing = missingFor(s.source, name, tools.data);
+              return (
+                <span key={name} class="named">
+                  <span class="code">{name}</span>
+                  {missing && <span class="badge refused">{missing}</span>}
+                </span>
+              );
+            })}
+            {tools.data && s.tools.every((name) => missingFor(s.source, name, tools.data)) && (
+              <span class="hint">It has no tool it can use, so its runs are refused.</span>
+            )}
           </Fact>
           <Fact label="Created">
             {formatTime(s.createdAt, s.timezone)}
@@ -452,6 +468,45 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   );
 }
 
+const CAPABILITIES: { page: RoutePage; title: string }[] = [
+  { page: "tools", title: "Tools" },
+  { page: "mcp", title: "MCP servers" },
+];
+
+/** Opens by itself when one of its pages is shown; otherwise it stays as the person left it. */
+function CapabilitiesMenu({ route }: { route: RoutePage }) {
+  const inside = CAPABILITIES.some(({ page }) => page === route);
+  const [open, setOpen] = useState(inside);
+  useEffect(() => {
+    if (inside) setOpen(true);
+  }, [route]);
+  return (
+    <>
+      <button
+        class="ghost group"
+        aria-expanded={open}
+        aria-controls="capabilities"
+        onClick={(event) => {
+          // The phone menu closes on a click inside it, and this one only unfolds.
+          event.stopPropagation();
+          setOpen(!open);
+        }}
+      >
+        <Icon name="layers" />
+        Capabilities
+        <Icon name="chevron" size={15} />
+      </button>
+      <div id="capabilities" hidden={!open}>
+        {CAPABILITIES.map(({ page, title }) => (
+          <a key={page} href={`#/${page}`} aria-current={route === page ? "page" : undefined}>
+            {title}
+          </a>
+        ))}
+      </div>
+    </>
+  );
+}
+
 function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () => void; onExpired: () => void }) {
   const api = useMemo(() => createApi(token, onExpired), [token]);
   const info = useLoad(api.info, "info");
@@ -489,6 +544,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
               <Icon name="schedule" />
               Schedules
             </a>
+            <CapabilitiesMenu route={route} />
             <a href="#/prompt" aria-current={route === "prompt" ? "page" : undefined}>
               <Icon name="prompt" />
               Prompt
@@ -507,6 +563,18 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
       {page ? (
         route === "prompt" ? (
           <PromptPage api={api} draft={draft} setDraft={setDraft} notify={page.notify} />
+        ) : route === "mcp" ? (
+          id ? (
+            <McpServerPage key={id} id={id} {...page} />
+          ) : (
+            <McpPage {...page} />
+          )
+        ) : route === "tools" ? (
+          id ? (
+            <ToolPage key={id} name={id} {...page} />
+          ) : (
+            <ToolsPage {...page} />
+          )
         ) : route === "model" ? (
           <ModelPage api={api} />
         ) : id ? (

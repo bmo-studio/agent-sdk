@@ -1,7 +1,7 @@
 import type { Job } from "./runtime/jobs.js";
 
 /**
- * The eight ports a host implements. Everything outside `src/hosts/` talks to the
+ * The nine ports a host implements. Everything outside `src/hosts/` talks to the
  * world only through these and through web-standard APIs.
  */
 
@@ -77,6 +77,14 @@ export interface Services {
   names(): string[];
 }
 
+/**
+ * Fetch to public HTTPS hosts, for the MCP servers that admins add. It reaches only `host`, which the caller has
+ * checked against the hosts approved in code, and never follows a redirect. Build one with `httpsOutbound`.
+ */
+export interface Outbound {
+  fetch(host: string, request: Request): Promise<Response>;
+}
+
 /** Secrets for tools. They never enter the model's context. */
 export interface Secrets {
   get(name: string): string | undefined;
@@ -102,6 +110,23 @@ export function secretsFrom(values: Record<string, string | undefined>): Secrets
       const value = values[name];
       if (!value) throw new Error(`missing secret ${name}`);
       return value;
+    },
+  };
+}
+
+/** An `Outbound` over a host's own fetch, with the checks every host must make. */
+export function httpsOutbound(send: (request: Request) => Promise<Response>): Outbound {
+  return {
+    async fetch(host, request) {
+      const url = new URL(request.url);
+      if (url.protocol !== "https:" || url.host !== host || url.username || url.password) throw new Error(`refused a request that is not to https://${host}`);
+      const response = await send(new Request(request, { redirect: "manual" }));
+      // Browsers hide a redirect's status; Workers and Node show it.
+      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+        await response.body?.cancel();
+        throw new Error(`${host} answered with a redirect, which is not followed`);
+      }
+      return response;
     },
   };
 }
