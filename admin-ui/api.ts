@@ -1,3 +1,4 @@
+import type { ChatDecision, ChatDecisionView, ChatEvent, ChatInput } from "../src/runtime/chat-service.js";
 import type { McpServerJson, McpServersJson } from "../src/runtime/mcp-config.js";
 import type { McpInput, McpPreview, McpServerView, McpView } from "../src/runtime/mcp-service.js";
 import type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../src/runtime/model-service.js";
@@ -34,7 +35,7 @@ export type Api = ReturnType<typeof createApi>;
 export function createApi(token: string, onUnauthorized: () => void) {
   const base = document.querySelector<HTMLMetaElement>('meta[name="api-base"]')!.content;
 
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
     let response: Response;
     try {
       response = await fetch(base + path, {
@@ -45,20 +46,45 @@ export function createApi(token: string, onUnauthorized: () => void) {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(signal ? { signal } : {}),
       });
     } catch {
       throw new ApiError(0, "The agent could not be reached. Check your connection and try again.");
     }
-    if (response.status === 204) return undefined as T;
+    if (response.ok) return response;
     const data = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string; fields?: Record<string, string> } };
-    if (response.ok) return data as T;
     if (response.status === 401) onUnauthorized();
     throw new ApiError(response.status, data.error?.message ?? `The agent answered HTTP ${response.status}.`, data.error?.fields, data.error?.code);
+  }
+
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const response = await send(method, path, body);
+    return (response.status === 204 ? undefined : await response.json().catch(() => ({}))) as T;
+  }
+
+  /** Asks the agent and hands on each event of its answer; rejects when the stream breaks off before the end. */
+  async function chat(input: ChatInput, signal: AbortSignal, onEvent: (event: ChatEvent) => void): Promise<void> {
+    const reader = (await send("POST", "/chat", input, signal)).body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("the answer broke off");
+      const blocks = (buffer + value).split("\n\n");
+      buffer = blocks.pop()!;
+      for (const block of blocks) {
+        if (!block.startsWith("data: ")) continue;
+        const event = JSON.parse(block.slice(6)) as ChatEvent;
+        onEvent(event);
+        if (event.type === "done") return;
+      }
+    }
   }
 
   const triggerAt = (key: string) => `/triggers/${encodeURIComponent(key)}`;
   const at = (id: string) => `/schedules/${encodeURIComponent(id)}`;
   return {
+    chat,
+    decide: (id: string, action: ChatDecision) => call<ChatDecisionView>("POST", `/chat/confirmations/${encodeURIComponent(id)}`, { action }),
     info: () => call<AgentInfo>("GET", "/agent"),
     runtime: () => call<RuntimeView>("GET", "/runtime"),
     list: async () => (await call<{ schedules: ScheduleView[] }>("GET", "/schedules")).schedules,

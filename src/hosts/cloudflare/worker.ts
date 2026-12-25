@@ -37,7 +37,8 @@ export interface CreateWorkerOptions {
   /**
    * The management REST API under `/api/v1` (see `createAdminApi`). It is on when the secret named by
    * `tokenSecret` (default `AGENT_ADMIN_TOKEN`) holds a token of at least 32 characters; `false` turns it off.
-   * With it comes the admin UI under `/admin`, unless `ui` is `false`.
+   * With it comes the admin UI under `/admin`, unless `ui` is `false`. Whoever holds the token can
+   * talk to the agent there, with all its tools.
    */
   api?: false | { tokenSecret?: string; corsOrigins?: string[]; ui?: boolean };
   /**

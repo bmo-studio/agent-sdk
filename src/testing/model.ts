@@ -34,7 +34,8 @@ export function scriptedModel(...steps: ScriptStep[]): ScriptedModel {
     },
     push: (...more) => void queue.push(...more),
     async complete(request) {
-      requests.push(structuredClone(request));
+      const { onText: _onText, signal: _signal, ...sent } = request;
+      requests.push(structuredClone(sent));
       const step = queue.shift();
       if (!step) throw new Error("the scripted model has no more responses");
       return typeof step === "function" ? step(request) : step;

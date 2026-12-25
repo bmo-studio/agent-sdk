@@ -1,6 +1,7 @@
 import type { ModelClient, ModelMessage, SwitchableModel, UserPart } from "../models/types.js";
 import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus, type TriggerRunStatus } from "../store-sql/index.js";
+import { ADMIN_CHAT, createChatService, type ChatEvent, type ChatService } from "./chat-service.js";
 import type { ChatApi } from "./chat.js";
 import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
 import { createHostService, type Host, type HostService } from "./host.js";
@@ -56,6 +57,8 @@ export interface Runtime {
   readonly mcp: McpService;
   /** The model in use and its saved changes. */
   readonly model: ModelService;
+  /** Answers questions asked in the admin UI. */
+  readonly chat: ChatService;
   /** Where the agent runs and whether it is connected. */
   readonly host: HostService;
 }
@@ -99,8 +102,8 @@ function confirmRule(tools: Tool[]): string {
 interface RunInput {
   asker: Asker;
   channelId: string;
-  /** The listed channel the question came from. */
-  homeChannelId: string;
+  /** The listed channel the question came from; none for the admin chat. */
+  homeChannelId?: string;
   /** Where to post previews and the answer. */
   target: string;
   replyTo?: string;
@@ -110,6 +113,16 @@ interface RunInput {
   scheduled: boolean;
   /** Added to the system prompt for this run. */
   rules?: string;
+  /** For the admin chat: takes each step as it happens. Such a run posts nothing in a channel. */
+  emit?: (event: ChatEvent) => void;
+  signal?: AbortSignal;
+}
+
+interface ToolOutcome {
+  text: string;
+  isError: boolean;
+  /** Set when the call waits for Confirm. */
+  confirmation?: { id: string; preview: string; expiresAt: number };
 }
 
 interface RunResult {
@@ -245,39 +258,46 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     return undefined;
   }
 
-  async function requestConfirmation(tool: Tool, input: unknown, run: RunInput): Promise<string> {
+  async function requestConfirmation(tool: Tool, input: unknown, run: RunInput): Promise<ToolOutcome> {
     const id = randomId();
     const minutes = agent.policy.confirmMinutes ?? DEFAULT_CONFIRM_MINUTES;
     const preview = (tool.preview?.(input) ?? `${tool.name} ${JSON.stringify(input)}`).slice(0, 1500);
+    const expiresAt = now() + minutes * 60_000;
     await store.createConfirmation({
       id,
       askerId: run.asker.id,
       askerName: run.asker.name,
       channelId: run.target,
-      homeChannelId: run.homeChannelId,
+      homeChannelId: run.homeChannelId ?? null,
       tool: tool.name,
       input,
       preview,
       scheduled: run.scheduled,
       createdAt: now(),
-      expiresAt: now() + minutes * 60_000,
+      expiresAt,
     });
-    const message = await deps.chat.send(
-      run.target,
-      defuseMentions(`**${run.asker.name}**, confirm within ${minutes} minutes:\n${preview}`).slice(0, deps.chat.maxLength),
-      {
-        buttons: [
-          { id: confirmButtonId("confirm", id), label: "Confirm", style: "danger" },
-          { id: confirmButtonId("cancel", id), label: "Cancel", style: "secondary" },
-        ],
-      },
-    );
-    await store.setConfirmationMessage(id, message.id);
+    if (!run.emit) {
+      const message = await deps.chat.send(
+        run.target,
+        defuseMentions(`**${run.asker.name}**, confirm within ${minutes} minutes:\n${preview}`).slice(0, deps.chat.maxLength),
+        {
+          buttons: [
+            { id: confirmButtonId("confirm", id), label: "Confirm", style: "danger" },
+            { id: confirmButtonId("cancel", id), label: "Cancel", style: "secondary" },
+          ],
+        },
+      );
+      await store.setConfirmationMessage(id, message.id);
+    }
     await audit("confirmation", run.asker.id, run.target, { id, tool: tool.name, input, status: "requested" });
-    return `Not run yet: ${run.asker.name} must click Confirm under the preview within ${minutes} minutes.`;
+    return {
+      text: `Not run yet: ${run.asker.name} must click Confirm under the preview within ${minutes} minutes.`,
+      isError: false,
+      confirmation: { id, preview, expiresAt },
+    };
   }
 
-  async function callTool(tool: Tool | undefined, name: string, rawInput: unknown, run: RunInput): Promise<{ text: string; isError: boolean }> {
+  async function callTool(tool: Tool | undefined, name: string, rawInput: unknown, run: RunInput): Promise<ToolOutcome> {
     if (!tool) {
       await audit("tool_call", run.asker.id, run.channelId, { tool: name, input: rawInput, error: "unknown tool" });
       return { text: `There is no tool named ${name}.`, isError: true };
@@ -287,7 +307,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       await audit("tool_call", run.asker.id, run.channelId, { tool: name, input: rawInput, error: "invalid input" });
       return { text: `Invalid input: ${parsed.error}`, isError: true };
     }
-    if (tool.approval === "confirm") return { text: await requestConfirmation(tool, parsed.value, run), isError: false };
+    if (tool.approval === "confirm") return requestConfirmation(tool, parsed.value, run);
     try {
       const value = await tracer.span(`tool ${name}`, { tool: name }, () => tool.run(toolContext(run.asker, run.target, run.homeChannelId, run.scheduled), parsed.value));
       const rendered = renderResult(value, limits);
@@ -308,41 +328,75 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const { steps, maxTokens } = agent.policy.limits;
     let used = 0;
     let lastText = "";
+    const { emit, signal } = run;
     const calls = { used: new Set<string>(), failed: new Set<string>(), awaiting: new Set<string>() };
     const end = (answer: string, stopped?: string): RunResult => ({ answer, declined: false, ...calls, ...(stopped ? { stopped } : {}) });
+    /** What the runtime itself adds after the model's last words. */
+    const note = (text: string): string => {
+      emit?.({ type: "text", text: `${lastText ? "\n\n" : ""}${text}` });
+      return `${lastText}\n\n${text}`.trim();
+    };
     for (let step = 0; step < steps; step++) {
       const remaining = maxTokens - used;
-      if (remaining <= 0) return end(`${lastText}\n\n(I stopped: this question reached its token limit.)`.trim(), "token limit");
-      void deps.chat.typing(run.target).catch(() => {});
+      if (remaining <= 0) return end(note("(I stopped: this question reached its token limit.)"), "token limit");
+      signal?.throwIfAborted();
+      if (!emit) void deps.chat.typing(run.target).catch(() => {});
+      let streamed = false;
+      const live = emit && {
+        onText: (text: string) => {
+          streamed = true;
+          emit({ type: "text", text });
+        },
+        ...(signal ? { signal } : {}),
+      };
       const response = await tracer.span("model", { model: run.model.id, step }, () =>
-        run.model.complete({ system, messages, tools: specs, maxTokens: Math.min(MAX_TOKENS_PER_CALL, remaining) }),
+        run.model.complete({ system, messages, tools: specs, maxTokens: Math.min(MAX_TOKENS_PER_CALL, remaining), ...live }),
       );
       used += response.usage.inputTokens + response.usage.outputTokens;
       const text = response.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n").trim();
       if (text) lastText = text;
-      if (response.stop === "refusal") return { ...end("I can't help with that request."), declined: true };
+      if (text && !streamed) emit?.({ type: "text", text });
+      if (response.stop === "refusal") {
+        lastText = "";
+        return { ...end(note("I can't help with that request.")), declined: true };
+      }
       const requested = response.content.filter((part) => part.type === "tool_call");
       if (response.stop !== "tool_calls" || !requested.length) {
-        if (response.stop === "max_tokens") return end(`${lastText}\n\n(I stopped: the answer reached its token limit.)`.trim(), "token limit");
-        return end(lastText || "(no answer)");
+        if (response.stop === "max_tokens") return end(note("(I stopped: the answer reached its token limit.)"), "token limit");
+        return end(lastText || note("(no answer)"));
       }
       messages.push({ role: "assistant", content: response.content, raw: response.raw });
       const results: UserPart[] = [];
       for (const call of requested) {
-        const tool = byName.get(call.name);
-        const result = await callTool(tool, call.name, call.input, run);
-        calls[result.isError ? "failed" : tool?.approval === "confirm" ? "awaiting" : "used"].add(call.name);
+        signal?.throwIfAborted();
+        emit?.({ type: "tool_call", toolCallId: call.id, name: call.name, input: call.input });
+        const result = await callTool(byName.get(call.name), call.name, call.input, run);
+        const { confirmation } = result;
+        calls[result.isError ? "failed" : confirmation ? "awaiting" : "used"].add(call.name);
+        emit?.(
+          confirmation
+            ? { type: "confirmation", toolCallId: call.id, id: confirmation.id, preview: confirmation.preview, expiresAt: new Date(confirmation.expiresAt).toISOString() }
+            : { type: "tool_result", toolCallId: call.id, text: result.text, isError: result.isError },
+        );
         results.push({ type: "tool_result", toolCallId: call.id, content: result.text, isError: result.isError });
       }
       messages.push({ role: "user", content: results });
     }
-    return end(`${lastText}\n\n(I stopped after ${steps} steps.)`.trim(), `${steps} steps`);
+    return end(note(`(I stopped after ${steps} steps.)`), `${steps} steps`);
   }
 
   function contextLines(messages: ContextMessage[]): string {
     let text = messages.map((m) => `${m.fromBot ? "Bot (you)" : m.authorName}: ${m.text}`).join("\n\n");
     if (text.length > CONTEXT_CHARS) text = `...\n${text.slice(-CONTEXT_CHARS)}`;
     return text;
+  }
+
+  function questionText(q: { asker: Asker; text: string; history: ContextMessage[]; repliedTo?: ContextMessage | undefined }): string {
+    const parts: string[] = [];
+    if (q.history.length) parts.push(`<thread>\n${contextLines(q.history)}\n</thread>`);
+    if (q.repliedTo) parts.push(`<replied_to>\n${contextLines([q.repliedTo])}\n</replied_to>`);
+    parts.push(`<question>\n${q.asker.name}: ${q.text}\n</question>`);
+    return parts.join("\n\n");
   }
 
   async function overLimit(subject: string): Promise<boolean> {
@@ -392,12 +446,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const history = message.inThread
       ? await deps.chat.history(message.channelId, message.homeChannelId, message.id, THREAD_HISTORY).catch(() => [])
       : [];
-    const parts: string[] = [];
-    if (history.length) parts.push(`<thread>\n${contextLines(history)}\n</thread>`);
-    if (message.replyTo) parts.push(`<replied_to>\n${contextLines([message.replyTo])}\n</replied_to>`);
-    parts.push(`<question>\n${message.author.name}: ${message.text || "(see the images or the replied-to message)"}${message.attachments.map((a) => `\n[file: ${a}]`).join("")}\n</question>`);
+    const question = questionText({
+      asker: message.author,
+      text: `${message.text || "(see the images or the replied-to message)"}${message.attachments.map((a) => `\n[file: ${a}]`).join("")}`,
+      history,
+      repliedTo: message.replyTo,
+    });
     const images = [...new Set([...message.images, ...(message.replyTo?.images ?? []), ...history.flatMap((m) => m.images)])].slice(0, MAX_IMAGES);
-    const content: UserPart[] = [...images.map((url) => ({ type: "image" as const, url })), { type: "text", text: parts.join("\n\n") }];
+    const content: UserPart[] = [...images.map((url) => ({ type: "image" as const, url })), { type: "text", text: question }];
 
     try {
       const model = await models.current();
@@ -465,6 +521,15 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     if (!(await store.settleConfirmation(id, "pending", "confirmed", now()))) return;
     await audit("confirmation", click.user.id, click.channelId, { id, tool: confirmation.tool, status: "confirmed" });
     await finishConfirmation(confirmation, `Confirmed by ${click.user.name}; running…`);
+    const { status, text } = await runConfirmed(confirmation);
+    const reply = status === "done" ? `Done: ${confirmation.tool}\n\`\`\`\n${text.replaceAll("```", "'''")}\n\`\`\`` : `${confirmation.tool} failed: ${text}`;
+    await finishConfirmation(confirmation, status === "done" ? `Confirmed by ${click.user.name}; done.` : `Confirmed by ${click.user.name}; failed.`);
+    await say(confirmation.channelId, reply);
+    await audit("reply", confirmation.askerId, confirmation.channelId, { confirmation: id, text: reply.slice(0, 4000) });
+  }
+
+  /** Runs a confirmed tool call and records how it ended. */
+  async function runConfirmed(confirmation: Confirmation): Promise<{ status: "done" | "failed"; text: string }> {
     const known = (await toolSettings.resolve()).find((t) => t.code.name === confirmation.tool);
     const asker = { id: confirmation.askerId, name: confirmation.askerName };
     let status: "done" | "failed" = "failed";
@@ -477,15 +542,13 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
         tool.run(toolContext(asker, confirmation.channelId, confirmation.homeChannelId ?? undefined, confirmation.scheduled), confirmation.input),
       );
       status = "done";
-      text = `Done: ${tool.name}\n\`\`\`\n${renderResult(value, { rows: 20, bytes: 1500 }).text.replaceAll("```", "'''")}\n\`\`\``;
+      text = renderResult(value, { rows: 20, bytes: 1500 }).text;
     } catch (error) {
-      text = `${confirmation.tool} failed: ${String(error).slice(0, 500)}`;
+      text = String(error).slice(0, 500);
     }
-    await store.settleConfirmation(id, "confirmed", status, now());
-    await audit("tool_call", asker.id, confirmation.channelId, { tool: confirmation.tool, input: confirmation.input, confirmation: id, status });
-    await finishConfirmation(confirmation, status === "done" ? `Confirmed by ${click.user.name}; done.` : `Confirmed by ${click.user.name}; failed.`);
-    await say(confirmation.channelId, text);
-    await audit("reply", asker.id, confirmation.channelId, { confirmation: id, text: text.slice(0, 4000) });
+    await store.settleConfirmation(confirmation.id, "confirmed", status, now());
+    await audit("tool_call", asker.id, confirmation.channelId, { tool: confirmation.tool, input: confirmation.input, confirmation: confirmation.id, status });
+    return { status, text };
   }
 
   async function overBudget(): Promise<boolean> {
@@ -579,8 +642,37 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools: codeTools, audit });
   const triggers = createTriggerService({ agent, store, clock: deps.clock, tools, audit });
 
+  const chat = createChatService({
+    agent,
+    store,
+    clock: deps.clock,
+    audit,
+    log,
+    overLimit,
+    model: () => models.current(),
+    question: (asker, text, history) => questionText({ asker, text, history }),
+    // A schedule posts in the channel it was made in, and this chat is not one.
+    answer: async ({ asker, text, model, emit, signal }) => {
+      const { answer } = await loop({
+        asker,
+        channelId: ADMIN_CHAT,
+        target: ADMIN_CHAT,
+        content: [{ type: "text", text }],
+        tools: (await tools()).filter((tool) => !SCHEDULE_TOOL_NAMES.has(tool.name)),
+        model,
+        scheduled: false,
+        rules: "This question comes from an admin in the agent's admin page, not from a channel. The page shows Markdown, tables included.",
+        emit,
+        signal,
+      });
+      return answer;
+    },
+    runConfirmed,
+  });
+
   return {
     agent,
+    chat,
     tools,
     schedules,
     prompt,

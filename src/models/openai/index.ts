@@ -175,6 +175,47 @@ export function fromResponse(response: OpenAiResponse): ModelResponse {
   };
 }
 
+interface StreamEvent {
+  type: string;
+  delta?: string;
+  response?: OpenAiResponse & { error?: { message?: string } | null };
+  message?: string;
+}
+
+/** Hands on the text of a streamed response and returns the whole response, which its last event holds. */
+async function readStream(
+  response: Response,
+  onText: (text: string) => void,
+): Promise<OpenAiResponse> {
+  if (!response.body) throw new Error("OpenAI sent no stream");
+  let buffer = "";
+  const decoder = new TextDecoder();
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    buffer += decoder.decode(chunk, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop()!;
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      const event = JSON.parse(data) as StreamEvent;
+      if (event.type === "response.output_text.delta" && event.delta)
+        onText(event.delta);
+      if (
+        event.response &&
+        (event.type === "response.completed" ||
+          event.type === "response.incomplete")
+      )
+        return event.response;
+      if (event.type === "response.failed" || event.type === "error")
+        throw new Error(
+          `OpenAI failed: ${event.response?.error?.message ?? event.message ?? "unknown error"}`,
+        );
+    }
+  }
+  throw new Error("OpenAI's stream ended before the response did");
+}
+
 /** A refused request. `detail` is OpenAI's own explanation, without the HTTP status. */
 export class OpenAiError extends Error {
   readonly detail: string;
@@ -257,6 +298,7 @@ export function openai(options: OpenAiOptions): ModelClient {
         input: toInputItems(request.messages),
         max_output_tokens: request.maxTokens,
         store: false,
+        ...(request.onText ? { stream: true } : {}),
         include: ["reasoning.encrypted_content"],
         ...(options.effort ? { reasoning: { effort: options.effort } } : {}),
         ...(request.tools.length
@@ -278,7 +320,10 @@ export function openai(options: OpenAiOptions): ModelClient {
             "content-type": "application/json",
           },
           body,
+          ...(request.signal ? { signal: request.signal } : {}),
         });
+        if (response.ok && request.onText)
+          return fromResponse(await readStream(response, request.onText));
         if (response.ok)
           return fromResponse((await response.json()) as OpenAiResponse);
         const retryable = response.status === 429 || response.status >= 500;

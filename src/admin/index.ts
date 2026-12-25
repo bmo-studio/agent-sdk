@@ -1,4 +1,4 @@
-import { css, fonts, html, js } from "./assets.generated.js";
+import { chunks, css, fonts, html, js } from "./assets.generated.js";
 
 export interface AdminUiOptions {
   /** Path the UI is served under. Default "/admin". */
@@ -19,6 +19,8 @@ const HEADERS = {
 };
 
 const FONTS: Record<string, string> = fonts;
+const CHUNKS: Record<string, string> = chunks;
+const IMMUTABLE = "public, max-age=31536000, immutable";
 
 const escapeAttribute = (text: string) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
@@ -40,10 +42,14 @@ export function createAdminUi(options: AdminUiOptions = {}): AdminUi {
     if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { ...HEADERS, allow: "GET, HEAD" } });
     // The page loads its files by relative path, so it needs the trailing slash.
     if (pathname === base) return new Response(null, { status: 308, headers: { ...HEADERS, location: `${base}/` } });
-    const font = pathname.slice(base.length + 1);
-    if (Object.hasOwn(FONTS, font)) {
-      const body = request.method === "HEAD" ? null : Uint8Array.from(atob(FONTS[font]!), (char) => char.charCodeAt(0));
-      return new Response(body, { headers: { ...HEADERS, "cache-control": "public, max-age=31536000, immutable", "content-type": "font/woff2" } });
+    const asset = pathname.slice(base.length + 1);
+    if (Object.hasOwn(CHUNKS, asset)) {
+      const body = request.method === "HEAD" ? null : CHUNKS[asset]!;
+      return new Response(body, { headers: { ...HEADERS, "cache-control": IMMUTABLE, "content-type": "text/javascript; charset=utf-8" } });
+    }
+    if (Object.hasOwn(FONTS, asset)) {
+      const body = request.method === "HEAD" ? null : Uint8Array.from(atob(FONTS[asset]!), (char) => char.charCodeAt(0));
+      return new Response(body, { headers: { ...HEADERS, "cache-control": IMMUTABLE, "content-type": "font/woff2" } });
     }
     const file = Object.hasOwn(files, pathname.slice(base.length)) ? files[pathname.slice(base.length)] : undefined;
     if (!file) return new Response("Not found", { status: 404, headers: HEADERS });

@@ -1,5 +1,6 @@
 export * from "./channel.js";
 export * from "./chat.js";
+export { ADMIN_CHAT, type ChatAnswer, type ChatDecisionView, type ChatEvent, type ChatInput, type ChatService } from "./chat-service.js";
 export * from "./cron.js";
 export * from "./mcp-service.js";
 export * from "./model-service.js";

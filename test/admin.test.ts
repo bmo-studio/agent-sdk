@@ -37,6 +37,16 @@ describe("the admin UI", () => {
     }
   });
 
+  it("loads the chat as a script of its own, cached by content hash", async () => {
+    const js = await get("/admin/app.js")!.text();
+    const [, chat] = /import\("\.\/(chat-[A-Z0-9]+\.js)"\)/.exec(js)!;
+    const response = get(`/admin/${chat}`)!;
+    expect(response.headers.get("content-type")).toContain("text/javascript");
+    expect(response.headers.get("cache-control")).toContain("immutable");
+    // React and assistant-ui stay out of the script every page loads.
+    expect(js.length).toBeLessThan((await response.text()).length / 3);
+  });
+
   it("allows only its own scripts and calls, and no framing", async () => {
     const response = get("/admin/")!;
     const policy = response.headers.get("content-security-policy")!;

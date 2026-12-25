@@ -220,6 +220,17 @@ describe("the Cloudflare host", () => {
     expect((await SELF.fetch("https://agent/admin/app.js")).headers.get("content-type")).toContain("text/javascript");
   });
 
+  it("streams an answer of the admin chat", async () => {
+    const response = await SELF.fetch("https://agent/api/v1/chat", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}` },
+      body: JSON.stringify({ messages: [{ role: "user", text: "ping" }] }),
+    });
+    expect(await response.text()).toBe('data: {"type":"text","text":"pong"}\n\ndata: {"type":"done"}\n\n');
+    expect(discord.botMessages()).toEqual([]);
+    await env.DB.prepare("DELETE FROM agent_audit").run();
+  });
+
   it("runs a queued job on D1: thread, reply and audit", async () => {
     const message = question("ping");
     const job: Job = {

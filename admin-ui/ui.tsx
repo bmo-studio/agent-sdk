@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { ScheduleView, TriggerView } from "./api.js";
 import { STATUSES } from "./format.js";
+import { ICONS } from "./icons.js";
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -78,23 +79,6 @@ export const Problem = (props: { children: ComponentChildren }) => (
   </p>
 );
 
-const ICONS = {
-  alert: "M2 12h5l3-7 4 14 3-7h5",
-  brand: "m3 10 9-5 9 5-9 5zM3 14l9 5 9-5M3 17l9 5 9-5",
-  check: "m5 12 4 4L19 6",
-  chevron: "m9 6 6 6-6 6",
-  layers: "m3 8 9-5 9 5-9 5zm0 4 9 5 9-5m-18 4 9 5 9-5",
-  model: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
-  menu: "M4 6h16M4 12h16M4 18h16",
-  plus: "M12 5v14M5 12h14",
-  prompt: "M4 5h16M4 10h16M4 15h10M4 20h6",
-  runtime: "M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01",
-  schedule: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 3v4M8 3v4M3 10h18M9 15l2 2 4-4",
-  search: "M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM15 15l5 5",
-  trigger: "M13 3 5 13h6l-1 8 8-10h-6z",
-  signOut: "M14 4h5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-5M10 8l-4 4 4 4M6 12h10",
-};
-
 export const Icon = ({ name, size = 17 }: { name: keyof typeof ICONS; size?: number }) => (
   <svg class="icon" aria-hidden="true" width={size} height={size} viewBox="0 0 24 24">
     <path d={ICONS[name]} />
@@ -104,10 +88,10 @@ export const Icon = ({ name, size = 17 }: { name: keyof typeof ICONS; size?: num
 /** The design's fonts only cover Latin-1. Text with other letters (Vietnamese) takes the system font whole, as mixing two within a word looks broken. */
 export const fontFor = (text: string) => (/[^\s\u0020-\u00ff\u2010-\u2026]/.test(text) ? "system" : undefined);
 
-/** `crumb` is the breadcrumb, when it is not the title; `code` sets the title in the code font; `section` is the menu group a page without a parent sits in. */
-export function Page(props: { title: string; crumb?: string; code?: boolean; section?: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
+/** `crumb` is the breadcrumb, when it is not the title; `code` sets the title in the code font; `fill` keeps the page to the window's height; `section` is the menu group a page without a parent sits in. */
+export function Page(props: { title: string; crumb?: string; code?: boolean; fill?: boolean; section?: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
   return (
-    <main>
+    <main class={props.fill ? "fill" : undefined}>
       <nav class="crumbs" aria-label="Breadcrumb">
         {props.parent ? <a href={props.parent.href}>{props.parent.title}</a> : <span>{props.section ?? "Workspace"}</span>}
         <Icon name="chevron" size={13} />

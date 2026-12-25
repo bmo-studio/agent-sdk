@@ -1,3 +1,4 @@
+import type { ChatAnswer } from "../runtime/chat-service.js";
 import type { EvalService } from "../evals/service.js";
 import type { PromptService } from "../runtime/prompt-service.js";
 import type { Runtime } from "../runtime/runtime.js";
@@ -14,6 +15,7 @@ export type {
 export type { ToolInput, ToolkitError, ToolsView, ToolVersionView, ToolView, UnusedToolSettings } from "../runtime/tool-service.js";
 export type { McpChange, McpInput, McpPreview, McpServerView, McpToolState, McpToolView, McpView } from "../runtime/mcp-service.js";
 export type { ModelInput, ModelOptionsView, ModelVersionView, ModelView, ProviderKeyInput, ProviderView } from "../runtime/model-service.js";
+export type { ChatDecisionView, ChatEvent, ChatInput } from "../runtime/chat-service.js";
 export type { EvalCaseInfo, EvalModelOption, EvalSnapshot, EvalStartInput } from "../evals/runner.js";
 export type { EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalService, EvalTryView } from "../evals/service.js";
 export type { EvalCheckResult, EvalRunStatus, EvalToolCall, EvalTryCounts, EvalTryStatus } from "../store-sql/index.js";
@@ -82,6 +84,35 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   });
 }
 
+const KEEP_ALIVE_MS = 15_000;
+
+/** The answer's events as Server-Sent Events. When the reader goes away, the answer stops. */
+function eventStream(answer: ChatAnswer): Response {
+  const encoder = new TextEncoder();
+  const stop = new AbortController();
+  let keepAlive: ReturnType<typeof setInterval>;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (text: string) => {
+        if (!stop.signal.aborted) controller.enqueue(encoder.encode(text));
+      };
+      // A model can think for longer than a proxy keeps a silent connection.
+      keepAlive = setInterval(() => send(": keep-alive\n\n"), KEEP_ALIVE_MS);
+      void answer((event) => send(`data: ${JSON.stringify(event)}\n\n`), stop.signal)
+        .catch(() => {})
+        .finally(() => {
+          clearInterval(keepAlive);
+          if (!stop.signal.aborted) controller.close();
+        });
+    },
+    cancel() {
+      clearInterval(keepAlive);
+      stop.abort();
+    },
+  });
+  return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" } });
+}
+
 async function readJson(request: Request): Promise<unknown> {
   const length = Number(request.headers.get("content-length") ?? 0);
   if (length > MAX_BODY_BYTES) throw new HttpError("bad_request", "the body is too large");
@@ -100,6 +131,7 @@ async function readJson(request: Request): Promise<unknown> {
  *
  * - `GET /agent`: name, channels, schedule settings and the tools a schedule may use
  * - `GET /runtime`: where the agent runs, its components and whether it is connected
+ * - `POST /chat` (answers with an event stream), `POST /chat/confirmations/:id`: talk to the agent
  * - `GET /schedules`, `POST /schedules`, `POST /schedules/preview` (next run times of a cron)
  * - `GET|PATCH|DELETE /schedules/:id`, `POST /schedules/:id/pause|resume|run`, `GET /schedules/:id/runs`
  * - `GET|PUT /prompt`, `GET /prompt/history`: the system prompt and its saved versions
@@ -161,6 +193,11 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
     if (resource === "agent" && id === undefined) {
       only("GET");
       return json(200, await schedules.info());
+    }
+    if (resource === "chat") {
+      only("POST");
+      if (id === undefined) return eventStream(await runtime.chat.ask(await readJson(request), actor));
+      if (id === "confirmations" && action !== undefined) return json(200, await runtime.chat.decide(action, await readJson(request), actor));
     }
     if (resource === "runtime" && id === undefined) {
       only("GET");

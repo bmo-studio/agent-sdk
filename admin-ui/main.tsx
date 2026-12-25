@@ -1,6 +1,8 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
+import { ChatPage } from "./chat-page.js";
+import { ChatSession } from "./chat-session.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
 import { McpPage, McpServerPage } from "./mcp-page.js";
 import { ModelPage } from "./model-page.js";
@@ -15,7 +17,7 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-type Section = "agent" | "triggers" | "schedules" | "tools" | "mcp" | "model" | "runtime";
+type Section = "agent" | "chat" | "triggers" | "schedules" | "tools" | "mcp" | "model" | "runtime";
 
 function useRoute(): { section: Section; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
@@ -24,6 +26,7 @@ function useRoute(): { section: Section; id?: string | undefined } {
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
   }, []);
+  if (hash === "#/chat") return { section: "chat" };
   if (hash === "#/runtime") return { section: "runtime" };
   if (hash === "#/model") return { section: "model" };
   const [, section, id] = /^#\/(triggers|schedules|tools|mcp)(?:\/(.+))?$/.exec(hash) ?? [];
@@ -548,6 +551,8 @@ function CapabilitiesMenu({ section }: { section: Section }) {
 
 function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () => void; onExpired: () => void }) {
   const api = useMemo(() => createApi(token, onExpired), [token]);
+  const session = useMemo(() => new ChatSession(api), [api]);
+  useEffect(() => () => session.stop(), [session]);
   const info = useLoad(api.info, "info");
   const { section, id } = useRoute();
   const triggers = useLoad(api.triggers, "triggers");
@@ -588,6 +593,10 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
               <Icon name="prompt" />
               Agent
             </a>
+            <a href="#/chat" aria-current={currentIf(section === "chat")}>
+              <Icon name="chat" />
+              Chat
+            </a>
             <TriggersMenu section={section} id={id} triggers={triggers.data ?? []} />
             <CapabilitiesMenu section={section} />
             <a href="#/model" aria-current={currentIf(section === "model")}>
@@ -608,6 +617,8 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
       {page ? (
         section === "agent" ? (
           <AgentPage key="agent" {...page} {...draftOf("")} />
+        ) : section === "chat" ? (
+          <ChatPage key="chat" session={session} agent={page.info.name} />
         ) : section === "triggers" ? (
           id ? (
             <TriggerPage key={id} id={id} {...page} {...draftOf(id)} />
