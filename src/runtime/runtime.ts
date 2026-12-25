@@ -3,6 +3,7 @@ import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets,
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus, type TriggerRunStatus } from "../store-sql/index.js";
 import type { ChatApi } from "./chat.js";
 import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
+import { createHostService, type Host, type HostService } from "./host.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
 import { createMcpService, type McpService } from "./mcp-service.js";
 import { createModelService, type ModelService } from "./model-service.js";
@@ -28,6 +29,8 @@ export interface RuntimeDeps {
   outbound?: Outbound;
   /** Encrypts those servers' tokens in the store: at least 32 random characters. Tools never see it. */
   encryptionKey?: string | undefined;
+  /** Where the agent runs, for the admin API and UI. */
+  host?: Host;
   tracer?: Tracer;
   log?: (line: string) => void;
 }
@@ -51,6 +54,8 @@ export interface Runtime {
   readonly mcp: McpService;
   /** The model in use and its saved changes. */
   readonly model: ModelService;
+  /** Where the agent runs and whether it is connected. */
+  readonly host: HostService;
 }
 
 export const THREAD_HISTORY = 50;
@@ -574,6 +579,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     toolSettings,
     mcp,
     model: models,
+    host: createHostService({ host: deps.host, clock: deps.clock, log }),
     async handle(job) {
       await store.migrate();
       const key = jobKey(job);

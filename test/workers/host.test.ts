@@ -2,7 +2,9 @@ import { createExecutionContext, createMessageBatch, createScheduledController, 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { echoAgent } from "../../examples/echo/agent.js";
 import { discordChannel } from "../../src/channels/discord/index.js";
-import { createWorker } from "../../src/hosts/cloudflare/index.js";
+import { createWorker, hostConfig } from "../../src/hosts/cloudflare/index.js";
+import { cloudflareComponents, hostStatus } from "../../src/hosts/cloudflare/host.js";
+import type { RuntimeView } from "../../src/runtime/host.js";
 import type { Job } from "../../src/runtime/jobs.js";
 import { FakeDiscord, nextSnowflake } from "../../src/testing/kit.js";
 import { model, worker } from "./worker.js";
@@ -61,7 +63,58 @@ function question(text: string) {
   });
 }
 
+async function runtimeView() {
+  const response = await SELF.fetch("https://agent/api/v1/runtime", { headers: { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}` } });
+  expect(response.status).toBe(200);
+  return response.json<RuntimeView>();
+}
+
 describe("the Cloudflare host", () => {
+  it("describes itself without connecting the gateway", async () => {
+    expect(await runtimeView()).toEqual({
+      host: {
+        kind: "cloudflare",
+        label: "Cloudflare Workers",
+        channel: "discord",
+        components: [
+          { role: "connection", provider: "Durable Object", binding: "GATEWAY" },
+          { role: "queue", provider: "Queues", binding: "JOBS" },
+          { role: "store", provider: "D1", binding: "DB" },
+          { role: "clock", provider: "Cron trigger" },
+        ],
+      },
+      connection: "connecting",
+      failure: null,
+      lastTickAt: null,
+      checkedAt: expect.any(String),
+    });
+    expect(gatewayFrames).toEqual([]);
+    expect(serverSocket).toBeUndefined();
+  });
+
+  it("names its sources and services, never their addresses, and maps the gateway's state", () => {
+    const bindings = { db: "STORE", sources: { app: "APP_DB" }, services: { gitea: "GITEA_MCP", other: "OTHER" }, secrets: ["API_KEY"] };
+    const config = hostConfig(
+      { STORE: {}, JOBS: {}, GATEWAY: {}, APP_DB: { connectionString: "postgres://u:hidden@db" }, GITEA_MCP: { idFromName: () => "" }, OTHER: {}, API_KEY: "hidden" },
+      bindings,
+    );
+    const components = cloudflareComponents(config, bindings);
+    expect(components).toContainEqual({ role: "store", provider: "D1", binding: "STORE" });
+    expect(components.slice(4)).toEqual([
+      { role: "source", provider: "Hyperdrive", name: "app", binding: "APP_DB" },
+      { role: "service", provider: "Container", name: "gitea", binding: "GITEA_MCP" },
+      { role: "service", provider: "Service binding", name: "other", binding: "OTHER" },
+    ]);
+    expect(JSON.stringify(components)).not.toContain("hidden");
+
+    const state = { failure: null, connected: false, lastTickAt: null };
+    expect(hostStatus({ ...state, status: "ready", connected: true }).connection).toBe("connected");
+    expect(hostStatus({ ...state, status: "ready" }).connection).toBe("reconnecting");
+    expect(hostStatus({ ...state, status: "waiting" }).connection).toBe("reconnecting");
+    expect(hostStatus({ ...state, status: "idle" }).connection).toBe("connecting");
+    expect(hostStatus({ ...state, status: "failed", failure: "refused", lastTickAt: 5 })).toEqual({ connection: "failed", failure: "refused", lastTickAt: 5 });
+  });
+
   it("answers health checks and nothing else", async () => {
     expect(await (await SELF.fetch("https://agent/health")).json()).toEqual({ agent: "echo", ok: true });
     expect((await SELF.fetch("https://agent/anything")).status).toBe(404);
@@ -157,7 +210,8 @@ describe("the Cloudflare host", () => {
     await until(() => serverSocket);
     await new Promise((resolve) => setTimeout(resolve, 50));
     const state = await (await stub.fetch("https://gateway/status")).json<{ status: string; connected: boolean }>();
-    expect(state).toEqual({ status: "ready", failure: null, connected: true });
+    expect(state).toEqual({ status: "ready", failure: null, connected: true, lastTickAt: expect.any(Number) });
+    expect(await runtimeView()).toMatchObject({ connection: "connected", failure: null, lastTickAt: expect.any(String) });
     const saved = await runInDurableObject(stub, async (_instance, durable) => durable.storage.get<{ sessionId: string; botId: string }>("gateway"));
     expect(saved).toMatchObject({ sessionId: "s1", botId: discord.bot.id });
 

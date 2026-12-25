@@ -85,6 +85,9 @@ header {
   display: block;
   font-weight: 700;
 }
+.workspace .host {
+  display: block;
+}
 #menu {
   display: flex;
   flex: 1;

@@ -5,6 +5,7 @@ import { DiscordRouter } from "../channels/discord/router.js";
 import type { ModelClient, SwitchableModel } from "../models/types.js";
 import { noopTracer, secretsFrom, type Outbound, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
 import type { Agent } from "../runtime/define.js";
+import type { Host } from "../runtime/host.js";
 import type { Job } from "../runtime/jobs.js";
 import { createRuntime, type Runtime } from "../runtime/runtime.js";
 import { AgentStore, type AuditRow } from "../store-sql/index.js";
@@ -22,6 +23,7 @@ export interface HarnessOptions {
   outbound?: Outbound;
   encryptionKey?: string;
   tracer?: Tracer;
+  host?: Host;
   /** Start of the fake clock, in ms. */
   now?: number;
 }
@@ -118,6 +120,7 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     ...(options.outbound ? { outbound: options.outbound } : {}),
     encryptionKey: options.encryptionKey,
     tracer: options.tracer ?? noopTracer,
+    ...(options.host ? { host: options.host } : {}),
     log: (line) => log.push(`runtime: ${line}`),
   });
   const store = new AgentStore(options.store, agent.name);

@@ -5,6 +5,7 @@ import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
 import { McpPage, McpServerPage } from "./mcp-page.js";
 import { ModelPage } from "./model-page.js";
 import { PromptPanel, type PromptDraft } from "./prompt-panel.js";
+import { RuntimePage } from "./runtime-page.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
 import { missingFor, ToolPage, ToolsPage } from "./tools-page.js";
 import { TriggerPage, Triggers } from "./trigger-pages.js";
@@ -14,7 +15,7 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-type Section = "agent" | "triggers" | "schedules" | "tools" | "mcp" | "model";
+type Section = "agent" | "triggers" | "schedules" | "tools" | "mcp" | "model" | "runtime";
 
 function useRoute(): { section: Section; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
@@ -23,6 +24,7 @@ function useRoute(): { section: Section; id?: string | undefined } {
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
   }, []);
+  if (hash === "#/runtime") return { section: "runtime" };
   if (hash === "#/model") return { section: "model" };
   const [, section, id] = /^#\/(triggers|schedules|tools|mcp)(?:\/(.+))?$/.exec(hash) ?? [];
   if (!section) return { section: "agent" };
@@ -549,6 +551,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
   const info = useLoad(api.info, "info");
   const { section, id } = useRoute();
   const triggers = useLoad(api.triggers, "triggers");
+  const runtime = useLoad(api.runtime, "runtime");
   const [menu, setMenu] = useState(false);
   // Unsaved edits by trigger key, with the system prompt's under "".
   const [drafts, setDrafts] = useState<Record<string, PromptDraft | undefined>>({});
@@ -573,6 +576,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
           <div>
             <strong>Agent Console</strong>
             <span class="hint">{info.data?.name ?? "…"}</span>
+            {runtime.data?.host && <span class="hint host">{runtime.data.host.label}</span>}
           </div>
           <button class="ghost menu" aria-label="Menu" aria-expanded={menu} aria-controls="menu" onClick={() => setMenu(!menu)}>
             <Icon name="menu" />
@@ -589,6 +593,10 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
             <a href="#/model" aria-current={currentIf(section === "model")}>
               <Icon name="model" />
               Model
+            </a>
+            <a href="#/runtime" aria-current={currentIf(section === "runtime")}>
+              <Icon name="runtime" />
+              Runtime
             </a>
           </nav>
           <button class="ghost" onClick={onSignOut}>
@@ -620,6 +628,8 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
           )
         ) : section === "model" ? (
           <ModelPage api={api} />
+        ) : section === "runtime" ? (
+          <RuntimePage key="runtime" runtime={runtime} />
         ) : id ? (
           <Detail key={id} id={id} {...page} />
         ) : (
