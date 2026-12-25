@@ -1,7 +1,8 @@
+import type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../src/runtime/model-service.js";
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
 import type { AgentInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
 
-export type { AgentInfo, PromptVersionView, PromptView, ScheduleRunView, ScheduleView };
+export type { AgentInfo, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, ScheduleRunView, ScheduleView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -17,6 +18,7 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly fields: Record<string, string> = {},
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -43,10 +45,10 @@ export function createApi(token: string, onUnauthorized: () => void) {
       throw new ApiError(0, "The agent could not be reached. Check your connection and try again.");
     }
     if (response.status === 204) return undefined as T;
-    const data = (await response.json().catch(() => ({}))) as { error?: { message?: string; fields?: Record<string, string> } };
+    const data = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string; fields?: Record<string, string> } };
     if (response.ok) return data as T;
     if (response.status === 401) onUnauthorized();
-    throw new ApiError(response.status, data.error?.message ?? `The agent answered HTTP ${response.status}.`, data.error?.fields);
+    throw new ApiError(response.status, data.error?.message ?? `The agent answered HTTP ${response.status}.`, data.error?.fields, data.error?.code);
   }
 
   const at = (id: string) => `/schedules/${encodeURIComponent(id)}`;
@@ -63,6 +65,10 @@ export function createApi(token: string, onUnauthorized: () => void) {
     prompt: () => call<PromptView>("GET", "/prompt"),
     promptHistory: async () => (await call<{ versions: PromptVersionView[] }>("GET", "/prompt/history")).versions,
     savePrompt: (text: string | null, version: number) => call<PromptView>("PUT", "/prompt", { text, version }),
+    model: () => call<ModelView>("GET", "/model"),
+    modelOptions: async () => (await call<ModelOptionsView>("GET", "/model/options")).providers,
+    modelHistory: async () => (await call<{ versions: ModelVersionView[] }>("GET", "/model/history")).versions,
+    saveModel: (choice: ModelInput["choice"], version: number) => call<ModelView>("PUT", "/model", { choice, version }),
     run: (id: string) => call<unknown>("POST", `${at(id)}/run`),
   };
 }

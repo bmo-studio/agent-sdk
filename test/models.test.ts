@@ -101,7 +101,7 @@ describe("choosing a model by config", () => {
     expect(sent[0]!.headers.get("authorization")).toBe("Bearer sk-test");
     expect(sent[0]!.body).toMatchObject({
       model: "gpt-6-luna",
-      reasoning: { effort: "high" },
+      reasoning: { effort: "max" },
     });
   });
 
