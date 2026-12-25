@@ -16,10 +16,97 @@ function ProviderRow(props: { provider: Provider; model: string | undefined; sel
       <Logo provider={provider.id} />
       <span>
         <strong>{provider.name}</strong>
-        <span class="hint">{!provider.connected ? "API key" : model ? `Connected · ${model}` : "Connected"}</span>
+        <span class="hint">{!provider.connected ? (provider.savedKey ? "Needs its API key again" : "API key") : model ? `Connected · ${model}` : "Connected"}</span>
       </span>
-      <span class={`pill ${model ? "on" : ""}`}>{model ? "In use" : !provider.connected ? "Connect" : selected ? "Selected" : "Select"}</span>
+      <span class={`pill ${model && provider.connected ? "on" : ""}`}>{!provider.connected ? "Connect" : model ? "In use" : selected ? "Selected" : "Select"}</span>
     </button>
+  );
+}
+
+function KeyForm(props: { provider: Provider; action: string; onSave: (key: string) => Promise<void>; onCancel?: () => void }) {
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const { name } = props.provider;
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await props.onSave(key);
+    } catch (e) {
+      const refused = e instanceof ApiError && e.code === "check_failed";
+      setError(refused ? `The key was not saved. ${sentence(e.message)}` : sentence((e instanceof ApiError && e.fields.key) || messageOf(e)));
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      class="key-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!busy) void submit();
+      }}
+    >
+      <label>
+        API key
+        <input type="password" autocomplete="off" required readOnly={busy} value={key} aria-invalid={Boolean(error)} onInput={(e) => setKey(e.currentTarget.value)} />
+        <span class="hint">Stored encrypted and sent only to {name}. Nobody can read it back.</span>
+      </label>
+      {error && <Problem>{error}</Problem>}
+      <div class="buttons">
+        <button type="submit" class="primary" disabled={!key.trim() || busy}>
+          {busy ? "Checking…" : props.action}
+        </button>
+        {props.onCancel && !busy && (
+          <button type="button" onClick={props.onCancel}>
+            Cancel
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function SavedKey(props: { provider: Provider; inUse: boolean; onSave: (key: string) => Promise<void>; onRemove: () => Promise<void> }) {
+  const [step, setStep] = useState<"replace" | "remove">();
+  const { name, savedKey } = props.provider;
+  if (!savedKey) return null;
+  return (
+    <Panel
+      title={`${name} API key`}
+      hint={`Saved ${formatTime(savedKey.savedAt)} by ${savedKey.savedBy}.${props.inUse ? " It cannot be removed while the agent uses it." : ""}`}
+      actions={
+        <>
+          {step !== "replace" && (
+            <button type="button" onClick={() => setStep("replace")}>
+              Replace
+            </button>
+          )}
+          <button type="button" disabled={props.inUse} onClick={() => setStep("remove")}>
+            Remove
+          </button>
+        </>
+      }
+    >
+      {step === "replace" && (
+        <div class="panel-body">
+          <KeyForm
+            provider={props.provider}
+            action="Check and replace"
+            onSave={async (key) => {
+              await props.onSave(key);
+              setStep(undefined);
+            }}
+            onCancel={() => setStep(undefined)}
+          />
+        </div>
+      )}
+      {step === "remove" && (
+        <Confirm title={`Remove the ${name} key`} action="Remove" danger onClose={() => setStep(undefined)} onConfirm={props.onRemove}>
+          The agent cannot use {name} until someone enters a key again. This does not revoke the key at {name}.
+        </Confirm>
+      )}
+    </Panel>
   );
 }
 
@@ -83,6 +170,20 @@ export function ModelPage({ api }: { api: Api }) {
     setDone(undefined);
   };
   const reload = () => Promise.all([view.reload(), options.reload(), history.reload()]);
+
+  const saveKey = async (key: string) => {
+    await api.saveProviderKey(pick.provider, key);
+    await reload();
+    setError(undefined);
+    setDone("Key saved.");
+  };
+  const removeKey = async () => {
+    await api.removeProviderKey(pick.provider);
+    await reload();
+    if (pick.provider !== inUse.provider) setDraft({ provider: pick.provider, model: "", effort: null });
+    setError(undefined);
+    setDone(undefined);
+  };
 
   const save = async (choice: Choice | null) => {
     setBusy(choice ? `Sending a short test to ${choice.model}.` : "Changing the model.");
@@ -153,8 +254,12 @@ export function ModelPage({ api }: { api: Api }) {
         {!provider?.connected ? (
           <div class="panel-body connect">
             <h2>Connect {name}</h2>
-            <p class="muted">Its models show here once the agent has an API key. Run this in the agent's folder, then reload.</p>
-            <code class="prompt">npx wrangler secret put {provider?.keySecret}</code>
+            {provider?.savedKey && <p class="muted">The saved key can no longer be decrypted, because the secret that encrypted it has changed. Enter it again.</p>}
+            {provider && m.canSaveKeys ? (
+              <KeyForm key={provider.id} provider={provider} action="Check and connect" onSave={saveKey} />
+            ) : (
+              <p class="muted">This agent has nothing to encrypt an API key with. Give it an encryption key of at least 32 random characters first.</p>
+            )}
             {error && <Problem>{error}</Problem>}
           </div>
         ) : (
@@ -204,6 +309,8 @@ export function ModelPage({ api }: { api: Api }) {
           </div>
         )}
       </section>
+
+      {provider?.connected && <SavedKey key={provider.id} provider={provider} inUse={provider.id === inUse.provider} onSave={saveKey} onRemove={removeKey} />}
 
       {(history.error || Boolean(history.data?.length)) && (
         <Panel title="Changes">

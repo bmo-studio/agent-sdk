@@ -178,7 +178,7 @@ function diff(before: McpConfig, after: McpConfig, secrets: Record<string, Recor
 export function createMcpService(deps: McpServiceDeps): McpService {
   const { agent, store } = deps;
   const settings = agent.mcp;
-  const vault = createVault(deps.encryptionKey);
+  const vault = createVault(deps.encryptionKey, "mcp secrets");
   const now = () => deps.clock.now();
   /** By server: the last answer, kept while the server's address, headers and tokens stay the same. */
   const listings = new Map<string, { key: string; at: number; listing: Listing }>();

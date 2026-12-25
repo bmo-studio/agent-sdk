@@ -1,15 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { echoAgent } from "../examples/echo/agent.js";
-import { createAdminApi, defineAgent, type AdminApi, type ModelOptionsView, type SwitchableModel } from "../src/index.js";
+import { AgentStore, createAdminApi, defineAgent, type AdminApi, type ModelOptionsView, type SwitchableModel } from "../src/index.js";
 import { claude, switchableModel, type ModelConfig } from "../src/models/index.js";
 import { secretsFrom } from "../src/ports.js";
+import { createVault } from "../src/runtime/vault.js";
 import { createHarness, nodeSqliteStore, reply, scriptedModel, type Harness } from "../src/testing/index.js";
 
 const TOKEN = "t".repeat(40);
 const OPENAI_KEY = "sk-proj-openai0123456789";
 const CLAUDE_KEY = "sk-ant-claude0123456789";
-const VARS = { MODEL_PROVIDER: "openai", MODEL_NAME: "gpt-6-luna", MODEL_API_KEY_SECRET: "OPEN_AI_KEY", OPEN_AI_KEY: OPENAI_KEY };
-const BOTH = { ...VARS, ANTHROPIC_API_KEY: CLAUDE_KEY };
+const VARS = { MODEL_PROVIDER: "openai", MODEL_NAME: "gpt-6-luna" };
+const BOTH = { openai: OPENAI_KEY, claude: CLAUDE_KEY };
 
 const supported = (value: boolean) => ({ supported: value });
 function claudeModel(id: string, created_at: string, options: { image?: boolean; adaptive?: boolean; levels?: string[]; lifecycle?: string } = {}) {
@@ -32,7 +33,7 @@ const OPENAI_MODELS = [
   { id: "gpt-6-luna", created: 100 },
   { id: "gpt-6.3-astra", created: 400 },
   { id: "gpt-6.2-sol", created: 300 },
-  ...["gpt-6.2-sol-2026-08-01", "gpt-4-0613", "gpt-3.5-turbo-0125", "gpt-6-audio", "gpt-image-3", "gpt-realtime-2", "gpt-5-transcribe", "gpt-5-mini-tts", "gpt-5-search-api"].map((id) => ({ id, created: 500 })),
+  ...["gpt-6.2-sol-2026-08-01", "gpt-4-0613", "gpt-3.5-turbo-0125", "gpt-6-audio", "gpt-image-3", "gpt-realtime-2", "gpt-5-transcribe", "gpt-5-mini-tts", "gpt-5-search-api", "gpt-live-1.2", "gpt-6-live", "gpt-6.1-codex", "gpt-6.1-codex-mini", "gpt-5-chat-latest", "gpt-oss-120b"].map((id) => ({ id, created: 500 })),
   { id: "o3", created: 500 },
   { id: "text-embedding-3-large", created: 500 },
   { id: "gpt-5.1", created: 500, shutdown_date: "2026-01-01" },
@@ -102,14 +103,34 @@ let api: AdminApi;
 let web: ReturnType<typeof fakeProviders>;
 let responses: string[];
 
-async function setup(secrets: Record<string, string> = BOTH, config?: Partial<ModelConfig>, store = nodeSqliteStore()) {
+interface Setup {
+  /** The saved keys by provider. */
+  keys?: Record<string, string>;
+  vars?: Record<string, string>;
+  config?: Partial<ModelConfig>;
+  store?: ReturnType<typeof nodeSqliteStore>;
+}
+
+async function setup({ keys = BOTH, vars = VARS, config, store = nodeSqliteStore() }: Setup = {}) {
   web = fakeProviders();
-  await start(switchableModel(secretsFrom(secrets), config, { fetch: web.fetch }), store);
+  await start(switchableModel(secretsFrom(vars), config, { fetch: web.fetch }), store);
+  await saveKeys(store, keys);
   return store;
 }
 
+async function saveKeys(store: ReturnType<typeof nodeSqliteStore>, keys: Record<string, string>) {
+  const saved = new AgentStore(store, echoAgent.name);
+  for (const provider of ["openai", "claude"]) {
+    await saved.deleteProviderKey(provider);
+    if (keys[provider]) {
+      const sealed = await createVault(TOKEN, "provider keys")!.seal(keys[provider], [echoAgent.name, provider]);
+      await saved.saveProviderKey({ provider, sealed, createdAt: 0, createdBy: "Lan" });
+    }
+  }
+}
+
 async function start(model: Parameters<typeof createHarness>[0]["model"], store = nodeSqliteStore(), agent = echoAgent) {
-  h = await createHarness({ agent, model, store });
+  h = await createHarness({ agent, model, store, fallbackEncryptionKey: TOKEN });
   await h.start();
   api = createAdminApi(h.runtime, { token: TOKEN });
   responses = [];
@@ -144,7 +165,7 @@ beforeEach(async () => {
 });
 
 describe("the model in use", () => {
-  it("is the deployment's until someone changes it, and names each provider's key secret", async () => {
+  it("is the deployment's until someone changes it, and says which providers have a key", async () => {
     expect((await call("GET", "/model")).body).toMatchObject({
       provider: "openai",
       model: "gpt-6-luna",
@@ -154,8 +175,8 @@ describe("the model in use", () => {
       editable: true,
       deployment: { provider: "openai", model: "gpt-6-luna", effort: null },
       providers: [
-        { id: "openai", keySecret: "OPEN_AI_KEY", connected: true },
-        { id: "claude", keySecret: "ANTHROPIC_API_KEY", connected: true },
+        { id: "openai", connected: true },
+        { id: "claude", connected: true },
       ],
       updatedAt: null,
     });
@@ -176,7 +197,7 @@ describe("the model in use", () => {
   it("survives a deploy", async () => {
     const store = await setup();
     await choose(SONNET);
-    await setup(BOTH, undefined, store);
+    await setup({ store });
     expect(await ask()).toBe("from claude-sonnet-5-6");
   });
 
@@ -209,15 +230,17 @@ describe("the model in use", () => {
     const steps = scriptedModel();
     const other = scriptedModel(reply("from the new model"));
     const source: SwitchableModel = {
-      deployment: { provider: "a", model: "one", effort: null },
-      providers: () => ["a", "b"].map((id) => ({ id, name: id, keySecret: id, connected: true, efforts: [] })),
-      client: ({ provider }) => (provider === "a" ? steps : other),
+      deployment: { provider: "openai", model: "one", effort: null },
+      providers: () => ["openai", "claude"].map((id) => ({ id, name: id, efforts: [] })),
+      client: ({ provider }) => (provider === "openai" ? steps : other),
       check: async () => {},
       list: async () => [],
     };
-    await start(source, undefined, defineAgent({ ...echoAgent, access: { ...echoAgent.access, roles: [] } }));
+    const store = nodeSqliteStore();
+    await start(source, store, defineAgent({ ...echoAgent, access: { ...echoAgent.access, roles: [] } }));
+    await saveKeys(store, BOTH);
     steps.push(async () => {
-      expect((await choose({ provider: "b", model: "two" })).status).toBe(200);
+      expect((await choose({ provider: "claude", model: "two" })).status).toBe(200);
       return { content: [{ type: "tool_call", id: "1", name: "echo", input: { text: "x" } }], stop: "tool_calls", usage: { inputTokens: 1, outputTokens: 1 } };
     }, reply("from the old model"));
     expect(await ask()).toBe("from the old model");
@@ -226,7 +249,9 @@ describe("the model in use", () => {
   });
 
   it("is used by scheduled runs, which record it", async () => {
-    await start(switchableModel(secretsFrom(BOTH), undefined, { fetch: web.fetch }), undefined, defineAgent({ ...echoAgent, schedules: { enabled: true, tools: ["echo"] } }));
+    const store = nodeSqliteStore();
+    await start(switchableModel(secretsFrom(VARS), undefined, { fetch: web.fetch }), store, defineAgent({ ...echoAgent, schedules: { enabled: true, tools: ["echo"] } }));
+    await saveKeys(store, BOTH);
     await choose(SONNET);
     const created = await call("POST", "/schedules", { name: "Weekly", channelId: echoAgent.access.channels[0], prompt: "hi", tools: ["echo"], cron: "0 9 * * 1" });
     await call("POST", `/schedules/${created.body.id}/run`);
@@ -272,7 +297,7 @@ describe("a change that cannot be used", () => {
     refuse("api.openai.com/v1/responses", 403, { error: { message: `Key ${quoted} lacks access` } });
     expect((await choose({ provider: "openai", model: "gpt-6.2-sol" })).body.error.message).toBe("Key [key] lacks access");
     refuse("api.openai.com/v1/responses", 401, { error: { message: `Incorrect API key provided: ${quoted}.` } });
-    expect((await choose({ provider: "openai", model: "gpt-6.2-sol" })).body.error.message).toBe("OpenAI does not accept the key in OPEN_AI_KEY");
+    expect((await choose({ provider: "openai", model: "gpt-6.2-sol" })).body.error.message).toBe("OpenAI does not accept the key");
   });
 
   it("says so when the provider cannot be reached or does not answer", async () => {
@@ -285,9 +310,9 @@ describe("a change that cannot be used", () => {
   });
 
   it("refuses a provider without a key, and lists nothing for it", async () => {
-    await setup(VARS);
+    await setup({ keys: { openai: OPENAI_KEY } });
     const response = await choose(SONNET);
-    expect(response).toMatchObject({ status: 422, body: { error: { message: expect.stringContaining("ANTHROPIC_API_KEY") } } });
+    expect(response).toMatchObject({ status: 422, body: { error: { message: "Anthropic has no API key; enter one on the Model page" } } });
     expect(await optionsOf("claude")).toMatchObject({ connected: false, models: [], error: null });
     expect(web.sent.some(({ url }) => url.includes("anthropic"))).toBe(false);
   });
@@ -307,7 +332,7 @@ describe("a change that cannot be used", () => {
   it("does not switch provider on its own when the chosen one loses its key", async () => {
     const store = await setup();
     await choose(SONNET);
-    await setup(VARS, undefined, store);
+    await setup({ keys: { openai: OPENAI_KEY }, store });
     expect(await ask()).toMatch(/went wrong/);
     expect(web.calls()).toEqual([]);
     expect((await call("GET", "/model")).body).toMatchObject({ provider: "claude", providers: [{ connected: true }, { connected: false }] });
@@ -332,20 +357,25 @@ describe("effort", () => {
   });
 
   it("shows what a deployment on the shared scale really sends", async () => {
-    await setup({ ANTHROPIC_API_KEY: CLAUDE_KEY }, { provider: "claude", effort: "minimal" });
+    await setup({ vars: {}, config: { provider: "claude", effort: "minimal" } });
     expect((await call("GET", "/model")).body).toMatchObject({ model: "claude-opus-5-5", effort: "low" });
-    await setup({ ANTHROPIC_API_KEY: CLAUDE_KEY }, { provider: "claude" });
+    await setup({ vars: {}, config: { provider: "claude" } });
     expect((await call("GET", "/model")).body.effort).toBe("medium");
   });
 });
 
 describe("the models to choose from", () => {
-  it("lists OpenAI's chat models by name, newest first", async () => {
+  it("lists OpenAI's general models by name, newest first", async () => {
     expect(await optionsOf("openai")).toMatchObject({
       models: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.2"].map((id) => ({ id, efforts: null })),
       efforts: ["none", "low", "medium", "high", "xhigh", "max"],
       error: null,
     });
+  });
+
+  it("shows a specialized OpenAI model only while it is in use", async () => {
+    await setup({ vars: { ...VARS, MODEL_NAME: "gpt-live-1.2" } });
+    expect((await optionsOf("openai")).models.map(({ id }) => id)).toEqual(["gpt-live-1.2", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.2"]);
   });
 
   it("lists every page of Anthropic's models that take images and adaptive thinking, with their effort levels", async () => {
@@ -382,13 +412,13 @@ describe("the models to choose from", () => {
   });
 
   it("always has the model in use", async () => {
-    await setup({ ...BOTH, MODEL_NAME: "gpt-custom-tts" });
+    await setup({ vars: { ...VARS, MODEL_NAME: "gpt-custom-tts" } });
     expect((await optionsOf("openai")).models[0]).toEqual({ id: "gpt-custom-tts", efforts: null });
   });
 });
 
 it("uses the deployment's base URL for its own provider only", async () => {
-  await setup({ OPENAI_API_KEY: OPENAI_KEY, ANTHROPIC_API_KEY: CLAUDE_KEY }, { provider: "openai", model: "gpt-6-luna", baseURL: "https://proxy.test/v1/" });
+  await setup({ vars: {}, config: { provider: "openai", model: "gpt-6-luna", baseURL: "https://proxy.test/v1/" } });
   web.override["proxy.test/v1/models"] = () => web.json(200, { data: [] });
   await call("GET", "/model/options");
   expect(web.models().map(({ url }) => new URL(url).hostname)).toEqual(expect.arrayContaining(["proxy.test", "api.anthropic.com"]));
@@ -418,9 +448,9 @@ it("gives up on a provider that never answers", async () => {
   const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort(new DOMException("timed out", "TimeoutError")));
   try {
     const hanging = ((_: unknown, init?: RequestInit) => new Promise((_resolve, reject) => (init!.signal!.aborted ? reject(init!.signal!.reason as Error) : undefined))) as typeof fetch;
-    const model = switchableModel(secretsFrom(BOTH), undefined, { fetch: hanging });
-    await expect(model.check(SONNET)).rejects.toThrow("Anthropic did not answer in time");
-    await expect(model.list("openai")).rejects.toThrow("OpenAI did not answer in time");
+    const model = switchableModel(secretsFrom(VARS), undefined, { fetch: hanging });
+    await expect(model.check(SONNET, CLAUDE_KEY)).rejects.toThrow("Anthropic did not answer in time");
+    await expect(model.list("openai", OPENAI_KEY)).rejects.toThrow("OpenAI did not answer in time");
   } finally {
     timeout.mockRestore();
   }

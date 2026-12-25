@@ -5,13 +5,16 @@ const MAX_LENGTH = 300;
 /** Providers quote a refused key back, whole or with its middle starred out. */
 const KEY_LIKE = /\bsk-[\w*.-]+|[\w-]*\*{3,}[\w-]*/g;
 
+/** Removes a key from a text, and anything that looks like part of one. */
+export const redactKey = (text: string, key: string): string => text.replaceAll(key, "[key]").replace(KEY_LIKE, "[key]");
+
 /** A provider's error as people may read it: its own words, never any part of the key. */
-export function providerMessage(error: unknown, provider: string, keySecret: string, key: string | undefined): string {
+export function providerMessage(error: unknown, provider: string, key: string): string {
   const { status, detail } = read(error);
-  if (status === 401) return `${provider} does not accept the key in ${keySecret}`;
+  if (status === 401) return `${provider} does not accept the key`;
   if (isTimeout(error)) return `${provider} did not answer in time`;
   if (status === undefined && !(error instanceof Anthropic.APIError && error.apiMessage)) return `${provider} could not be reached`;
-  const text = (key ? detail.replaceAll(key, "[key]") : detail).replace(KEY_LIKE, "[key]").replace(/\s+/g, " ").trim();
+  const text = redactKey(detail, key).replace(/\s+/g, " ").trim();
   return text.slice(0, MAX_LENGTH).replace(/[.\s]+$/, "") || `HTTP ${status}`;
 }
 
