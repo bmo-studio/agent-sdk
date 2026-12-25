@@ -24,6 +24,7 @@ src/
   models/             ModelClient, switchableModel, modelFromConfig, models/claude and models/openai
   channels/           channels/discord
   hosts/              hosts/cloudflare (and a pg SqlSource shared by hosts)
+  evals/              defineEvals, the runner and the results the API serves
   toolkits/           sql-readonly, ga4-report, mcp-client
   store-sql/          one SQLite schema for limits, confirmations, schedules, admin settings, jobs and audit
   testing/            fake channel, scripted model, harness, scenario and eval runners
@@ -450,6 +451,10 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | `POST /mcp-servers/check` | the same, after asking every server again |
 | `POST /mcp-servers/preview` | what saving would change, the tools it turns on (`review`) with their fingerprints (`reviewed`), and `warnings`; saves nothing |
 | `PUT /mcp-servers` | saves `{ config, secrets?, reviewed?, version }`: `config` holds every added server, `secrets` is `{ server: { NAME: token } }`, and `reviewed` comes from the preview; a new tool saved without it stays off |
+| `GET /evals` | what a run can use: the cases and their checks, the models (the live one first), the run in progress, the runs left in 24 hours, and the `problem` that keeps runs from starting |
+| `GET /evals/runs?limit=` | the latest runs, newest first, with their totals |
+| `POST /evals/runs` | starts a run and returns it (202): `{ model?: { provider, model } }`, one of the models above, else the live one. 409 while another run is in progress, 429 when the day's runs are used up, 422 when the test database or a toolkit is not as it should be |
+| `GET /evals/runs/:id` | one run: each case with its tries, and the `snapshot` it was made with |
 | `GET /schedules` | every schedule, whatever its source |
 | `POST /schedules` | creates one: `{ name, channelId, prompt, tools, cron, timezone?, quiet?, enabled? }` |
 | `POST /schedules/preview` | the next run times of `{ cron, timezone?, count? }` |
@@ -461,8 +466,9 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 Code schedules can be paused, resumed and run, and their prompt changed (`codePrompt` is then the one in code), but any
 other edit and deleting them is refused (409); chat schedules can be
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
-404 for an unknown schedule or trigger (or when no token is set), 409 for a conflict or when schedules are off, and 422
-with the problem per field. Changes are audited as `schedule_change`, `trigger_change`, `prompt_change`, `model_change`, `provider_key_change`, `tool_change` and `mcp_change`.
+404 for an unknown schedule or trigger (or when no token is set), 409 for a conflict or when schedules are off, 422
+with the problem per field, and 429 for a limit. Changes are audited as `schedule_change`, `trigger_change`, `prompt_change`,
+`model_change`, `provider_key_change`, `tool_change` and `mcp_change`, and a started eval run as `eval_run`.
 
 ### Admin UI
 
@@ -481,6 +487,74 @@ over `Request` and `Response`, like `createAdminApi`.
 The source is `admin-ui/` (Preact). `npm install` and `npm ci` build it into `src/admin/assets.generated.ts`, which git
 ignores and which bundling the SDK from source needs. After a change run `npm run build:admin-ui`; a test fails when the
 built page is out of date.
+
+## Evals
+
+Evals ask the agent real questions with a real model and check its answers. People start them from the admin API, and
+every run is kept with its results. A suite says what to ask, and what stands in for the outside world:
+
+```ts
+import { defineEvals } from "@bmo-studio/agent-sdk/evals";
+
+export const evals = defineEvals({
+  cases: [
+    {
+      name: "counts orders",
+      question: "how many orders are there?",
+      checks: [
+        { name: "says 7", check: (answer) => /\b7\b/.test(answer) || "did not say 7" },
+        { name: "shows no phone number", mustPass: true, check: (answer) => !/\d{9}/.test(answer) },
+      ],
+    },
+  ],
+  tries: 3, // per case, the default
+  models: [{ provider: "openai", model: "gpt-6-luna" }], // besides the live one
+  databases: { app: "app_eval" }, // SqlSource name -> the database's own name
+  fakes: () => fakeGitea(), // { services?, secrets?, ...anything the checks read as `fakes` }
+});
+```
+
+On Cloudflare, pass it to `createWorker`, export the runner and add its bindings:
+
+```ts
+const worker = createWorker(agent, {
+  channel,
+  evals,
+  bindings: { sources: { app: "APP_DB" }, evalSources: { app: "APP_EVAL_DB" } },
+});
+export class Evals extends worker.Evals {}
+```
+
+```jsonc
+"durable_objects": { "bindings": [{ "name": "GATEWAY", "class_name": "Gateway" }, { "name": "EVALS", "class_name": "Evals" }] },
+"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway"] }, { "tag": "v2", "new_sqlite_classes": ["Evals"] }],
+"hyperdrive": [{ "binding": "APP_DB", "id": "..." }, { "binding": "APP_EVAL_DB", "id": "..." }],
+"version_metadata": { "binding": "CF_VERSION_METADATA" } // optional: records the Worker's version with each run
+```
+
+- **What is tested**: the prompt and tool settings saved in the admin when the run starts, else the code's. A caller can
+  change only the model, to one in `models`. The run keeps the exact prompt, tools, limits, cases and versions it used. If a
+  deploy changes the prompt or the tools during a run, its remaining tries are errors. MCP servers added by admins are left out.
+- **Channel and trigger**: questions are asked in the first of `access.channels`. If a [trigger](#triggers) covers it, its
+  prompt and tools are the ones tested, even while it is paused; other triggers are not.
+- **Model keys** are the ones entered in the admin UI. A model whose provider has none cannot be chosen.
+- **Results**: `passed` of `total` cases. A case passes only if every try does. A try is `pass`, `fail`, `error` (the model,
+  the database, a toolkit or a check failed, or it took longer than `tryTimeoutMs`, 5 minutes by default, so it says nothing
+  about the agent) or `interrupted` (cut off by a deploy or a restart, and not asked again).
+- **Status**: a run is `failed` when a `mustPass` check failed, whatever else happened; else `error` when any try ended in an
+  error or was interrupted; else `failed` or `passed`. Checks of a try with an error do not count as must-pass failures, but
+  are shown when there was an answer. `tries` has the counts, so a failed run with errors can be told apart.
+- **Isolation**: every try has an empty store, a fake chat and fresh `fakes`. The runner is given no live SQL source, service,
+  tool secret or added MCP server. Tools must reach the world through their context for this to hold: one that calls `fetch`
+  itself is stopped only by its missing secret.
+- **Test databases**: every live source needs one, under another binding. Each connection asks for `current_database()` and is
+  refused unless it is the name in `databases`. A run does not start until that works.
+- **Limits**: one run at a time, `runsPerDay` (default 10) in any 24 hours, one try per Durable Object alarm, apart from the
+  staff's queue. Runs are not purged with the audit log.
+
+From a command line or CI, `runEvalSuite({ agent, suite, model, sql, store: () => nodeSqliteStore() })` runs the same cases by
+the same rules and saves nothing. It tests the code's prompt unless `saved` is given. On another host, build the parts with `createEvalRunner` and `createEvalService`,
+and pass the service to `createAdminApi` as `evals`.
 
 ## Adding a channel, model or host
 
@@ -514,6 +588,7 @@ Always on; nothing in `defineAgent` turns them off.
 | Triggers | A run gets only its trigger's tools; a paused trigger answers nothing in its channels. |
 | Schedules | Off by default. Runs use only `schedules.tools`, never the schedule tools, at most every `minIntervalMinutes` (chat schedules hourly). A chat schedule (`schedule_create`, itself confirmed) expires after 30 days and counts against its creator's hourly limit; API and code schedules share `maxRunsPerDay` and get no Confirm tools. Every run re-checks its channel against `access`. |
 | Added MCP servers | Off unless the code lists `mcp.hosts`. Requests go only to those hosts, over HTTPS and without redirects. Tools start off, turn off when the server changes them, and are not available to schedules. Tokens are encrypted and sent only to their server's host. |
+| Evals | Off unless the code passes a suite. They get fakes and named test databases, never the live ones; one run at a time, `runsPerDay` a day. |
 | Admin API | Answers nothing until a bearer token of 32+ characters is set; compares it in constant time; the token is not one of the tools' secrets. |
 | Audit | A row for every message, tool call (with arguments), refusal, confirmation, reply (with its provider and model) and change made through the admin API, purged after `retentionDays`. |
 | Model input | Only the prompt, the thread and tool results. Secrets, ids and configuration stay out of the context. |
@@ -542,7 +617,8 @@ expect(h.repliesAfter(question)[0]?.content).toBe("One.");
 The harness runs messages through the real channel session, router, job, runtime and store against a
 fake of the implemented channel (a Discord gateway and REST API), with a scripted model and a clock
 the test moves (`h.tick(ms)` runs the cron). `runScenarios` runs named scenarios on fresh harnesses;
-`runEvals` is a skeleton for grading answers from a real model.
+`runEvals` is a skeleton for grading answers from a real model; [Evals](#evals) are its fuller form.
+`@bmo-studio/agent-sdk/testing/kit` is the same kit without the helpers that need Node, for use in a Worker.
 
 ```
 npm run build        # dist/ and migrations/

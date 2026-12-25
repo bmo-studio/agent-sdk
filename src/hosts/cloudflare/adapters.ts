@@ -16,6 +16,34 @@ export function d1Store(db: D1Database): SqlStore {
   };
 }
 
+/** The agent's store on a Durable Object's own SQLite. */
+export function durableObjectStore(storage: DurableObjectStorage): SqlStore {
+  const { sql } = storage;
+  return {
+    async run(text: string, params: SqlValue[] = []) {
+      // cursor.rowsWritten also counts index rows; total_changes() is the count D1 reports.
+      return storage.transactionSync(() => {
+        const before = Number(sql.exec("SELECT total_changes() AS n").one().n);
+        sql.exec(text, ...params).toArray();
+        return { changes: Number(sql.exec("SELECT total_changes() AS n").one().n) - before };
+      });
+    },
+    async all<T>(text: string, params: SqlValue[] = []) {
+      return sql.exec(text, ...params).toArray() as T[];
+    },
+    async exec(text: string) {
+      sql.exec(text);
+    },
+  };
+}
+
+/** Drops the agent's tables from a Durable Object, and returns a store with nothing in it. */
+export function emptyDurableObjectStore(storage: DurableObjectStorage): SqlStore {
+  const tables = storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'agent\\_%' ESCAPE '\\'").toArray();
+  for (const { name } of tables) storage.sql.exec(`DROP TABLE "${name}"`);
+  return durableObjectStore(storage);
+}
+
 export function isNamespace(binding: Fetcher | DurableObjectNamespace): binding is DurableObjectNamespace {
   return typeof (binding as DurableObjectNamespace).idFromName === "function";
 }

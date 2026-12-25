@@ -33,6 +33,11 @@ function isTimeout(error: unknown): boolean {
   return false;
 }
 
+/** Any text without key-like parts, or passwords in database URLs. */
+export function redactKeys(text: string): string {
+  return text.replace(KEY_LIKE, "[key]").replace(/(\w+:\/\/[^\s:/@]*):[^\s@]*@/g, "$1:[password]@");
+}
+
 /** `fetch` that gives up after `ms`, on top of any signal the caller sends. */
 export function withTimeout(doFetch: typeof fetch, ms: number): typeof fetch {
   return (input, init) => {

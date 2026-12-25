@@ -98,6 +98,8 @@ export interface ModelVersionView {
 export interface ModelService {
   /** The client for one run. A run keeps it for all its steps, as a provider's raw content is only valid there. */
   current(): Promise<ModelClient>;
+  /** The client for another model than the one in use, with its provider's saved key. A client built in code is always itself. */
+  client(choice: ModelChoice): Promise<ModelClient>;
   get(): Promise<ModelView>;
   update(input: unknown, actor: string): Promise<ModelView>;
   /** The models to choose from, kept for an hour unless `refresh`. */
@@ -132,6 +134,7 @@ function fixed(client: ModelClient): ModelService {
   };
   return {
     current: async () => client,
+    client: async () => client,
     get: async () => ({
       provider: client.provider ?? null,
       model: client.id,
@@ -252,15 +255,17 @@ function switchable(source: SwitchableModel, { store, clock, audit, agent, encry
     };
   }
 
+  async function client(choice: ModelChoice): Promise<ModelClient> {
+    const { view: provider, key } = await connectionOf(choice.provider);
+    if (key === undefined) {
+      throw new Error(provider.savedKey ? `the saved ${provider.name} key cannot be decrypted; enter it again on the admin UI's Model page` : `no ${provider.name} API key; enter one on the admin UI's Model page`);
+    }
+    return source.client(choice, key);
+  }
+
   return {
-    async current() {
-      const choice = (await store.latestModel())?.choice ?? source.deployment;
-      const { view: provider, key } = await connectionOf(choice.provider);
-      if (key === undefined) {
-        throw new Error(provider.savedKey ? `the saved ${provider.name} key cannot be decrypted; enter it again on the admin UI's Model page` : `no ${provider.name} API key; enter one on the admin UI's Model page`);
-      }
-      return source.client(choice, key);
-    },
+    client,
+    current: async () => client((await store.latestModel())?.choice ?? source.deployment),
     async get() {
       await store.migrate();
       return view();
