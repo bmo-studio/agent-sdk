@@ -39,9 +39,10 @@
   // Add "GiteaMcp" to the Durable Object bindings and to a migration's new_sqlite_classes.
   // "containers": [{ "class_name": "GiteaMcp", "image": "docker.gitea.com/gitea-mcp-server:latest", "max_instances": 1 }],
 
-  // Secrets, set with `wrangler secret put`: DISCORD_BOT_TOKEN, the model's API key (ANTHROPIC_API_KEY),
+  // Secrets, set with `wrangler secret put`: DISCORD_BOT_TOKEN, AGENT_ADMIN_TOKEN (32+ random characters),
   // and any listed in bindings.secrets (GA4_SERVICE_ACCOUNT) or used by a container (GITEA_ACCESS_TOKEN).
+  // The model's API key is entered at /admin (Model), not here.
   // The MODEL_* vars override the model in worker.ts; to switch to OpenAI, for example:
-  // "vars": { "MODEL_PROVIDER": "openai", "MODEL_NAME": "<model-id>", "MODEL_API_KEY_SECRET": "OPENAI_API_KEY" }
+  // "vars": { "MODEL_PROVIDER": "openai", "MODEL_NAME": "<model-id>" }
   "vars": {}
 }

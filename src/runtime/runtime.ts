@@ -27,8 +27,10 @@ export interface RuntimeDeps {
   secrets: Secrets;
   /** Reaches the MCP servers that admins add; needed only with `mcp` in the agent's definition. */
   outbound?: Outbound;
-  /** Encrypts those servers' tokens in the store: at least 32 random characters. Tools never see it. */
+  /** Encrypts those servers' tokens and the model providers' keys in the store: at least 32 random characters. Tools never see it. */
   encryptionKey?: string | undefined;
+  /** Encrypts the model providers' keys that admins enter when there is no `encryptionKey`. Tools never see it. */
+  fallbackEncryptionKey?: string | undefined;
   /** Where the agent runs, for the admin API and UI. */
   host?: Host;
   tracer?: Tracer;
@@ -566,7 +568,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
   }
 
-  const models = createModelService({ model: deps.model, store, clock: deps.clock, audit });
+  const models = createModelService({
+    model: deps.model,
+    store,
+    clock: deps.clock,
+    agent: agent.name,
+    encryptionKeys: [deps.encryptionKey, deps.fallbackEncryptionKey],
+    audit,
+  });
   const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools: codeTools, audit });
   const triggers = createTriggerService({ agent, store, clock: deps.clock, tools, audit });
 

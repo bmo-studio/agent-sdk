@@ -12,7 +12,7 @@ export type {
 } from "../runtime/schedule-service.js";
 export type { ToolInput, ToolkitError, ToolsView, ToolVersionView, ToolView, UnusedToolSettings } from "../runtime/tool-service.js";
 export type { McpChange, McpInput, McpPreview, McpServerView, McpToolState, McpToolView, McpView } from "../runtime/mcp-service.js";
-export type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../runtime/model-service.js";
+export type { ModelInput, ModelOptionsView, ModelVersionView, ModelView, ProviderKeyInput, ProviderView } from "../runtime/model-service.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
 export type { ConnectionState, HostComponent, HostRole, RuntimeView } from "../runtime/host.js";
 export type { TriggerRunView, TriggerView } from "../runtime/trigger-service.js";
@@ -101,6 +101,7 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET /tools`, `PUT /tools/:name`, `GET /tools/:name/history`: the tools in code and the settings saved for them
  * - `GET|PUT /mcp-servers`, `POST /mcp-servers/preview` (what a PUT would change), `POST /mcp-servers/check` (connects again)
  * - `GET|PUT /model`, `GET /model/options`, `GET /model/history`: the model in use, the ones to choose from and its changes
+ * - `PUT|DELETE /model/keys/:provider`: save, replace or remove a provider's API key, which is never returned
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
  * the audit log (default "api").
@@ -211,6 +212,10 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
         only("GET");
         return json(200, { versions: await runtime.model.history() });
       }
+    }
+    if (resource === "model" && id === "keys" && action !== undefined) {
+      only("PUT", "DELETE");
+      return json(200, method === "PUT" ? await runtime.model.saveKey(action, await readJson(request), actor) : await runtime.model.removeKey(action, actor));
     }
     if (resource !== "schedules") throw new ScheduleError("not_found", "no such route");
 

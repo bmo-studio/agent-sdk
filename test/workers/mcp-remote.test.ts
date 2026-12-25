@@ -8,7 +8,7 @@ afterEach(() => {
 });
 
 it("seals tokens and calls an added MCP server in the Workers runtime, without following a redirect", async () => {
-  const vault = createVault("k".repeat(32))!;
+  const vault = createVault("k".repeat(32), "mcp secrets")!;
   const sealed = await vault.seal("docs-secret-1", ["echo", "docs"]);
   expect(atob(sealed)).not.toContain("docs-secret-1");
   await expect(vault.open(sealed, ["echo", "other"])).rejects.toThrow();

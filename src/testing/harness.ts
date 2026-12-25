@@ -22,6 +22,7 @@ export interface HarnessOptions {
   /** Reaches the MCP servers added through the admin API. */
   outbound?: Outbound;
   encryptionKey?: string;
+  fallbackEncryptionKey?: string;
   tracer?: Tracer;
   host?: Host;
   /** Start of the fake clock, in ms. */
@@ -119,6 +120,7 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     secrets: secretsFrom(options.secrets ?? {}),
     ...(options.outbound ? { outbound: options.outbound } : {}),
     encryptionKey: options.encryptionKey,
+    fallbackEncryptionKey: options.fallbackEncryptionKey,
     tracer: options.tracer ?? noopTracer,
     ...(options.host ? { host: options.host } : {}),
     log: (line) => log.push(`runtime: ${line}`),

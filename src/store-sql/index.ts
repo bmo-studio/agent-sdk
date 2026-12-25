@@ -17,6 +17,7 @@ export type AuditKind =
   | "tool_change"
   | "mcp_change"
   | "model_change"
+  | "provider_key_change"
   | "error";
 
 export interface AuditRow {
@@ -155,6 +156,14 @@ export interface McpSecret {
   server: string;
   name: string;
   host: string;
+  sealed: string;
+  createdAt: number;
+  createdBy: string;
+}
+
+/** An API key that people entered in the admin UI, encrypted. */
+export interface ProviderKey {
+  provider: string;
   sealed: string;
   createdAt: number;
   createdBy: string;
@@ -445,6 +454,25 @@ export class AgentStore {
 
   async deleteMcpSecret(server: string, name: string): Promise<void> {
     await this.sql.run("DELETE FROM agent_mcp_secrets WHERE agent = ? AND server = ? AND name = ?", [this.agent, server, name]);
+  }
+
+  async providerKeys(): Promise<ProviderKey[]> {
+    const rows = await this.sql.all("SELECT provider, sealed, created_at, created_by FROM agent_provider_keys WHERE agent = ?", [this.agent]);
+    return rows.map((row) => ({ provider: str(row.provider), sealed: str(row.sealed), createdAt: num(row.created_at), createdBy: str(row.created_by) }));
+  }
+
+  async saveProviderKey({ provider, sealed, createdAt, createdBy }: ProviderKey): Promise<void> {
+    await this.sql.run("INSERT OR REPLACE INTO agent_provider_keys (agent, provider, sealed, created_at, created_by) VALUES (?, ?, ?, ?, ?)", [
+      this.agent,
+      provider,
+      sealed,
+      createdAt,
+      createdBy,
+    ]);
+  }
+
+  async deleteProviderKey(provider: string): Promise<void> {
+    await this.sql.run("DELETE FROM agent_provider_keys WHERE agent = ? AND provider = ?", [this.agent, provider]);
   }
 
   async models(limit: number): Promise<ModelVersion[]> {
