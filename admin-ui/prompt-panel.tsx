@@ -1,5 +1,4 @@
 import { useEffect, useState } from "preact/hooks";
-import { unknownVariables } from "../src/runtime/prompt.js";
 import { ApiError, type Api, type PromptVersionView } from "./api.js";
 import { formatTime } from "./format.js";
 import { Confirm, Dialog, messageOf, Panel, Problem, useLoad } from "./ui.js";
@@ -64,7 +63,7 @@ const History = (props: { versions: PromptVersionView[]; current: number; defaul
   </table>
 );
 
-/** Edits a prompt with its variables and saved versions: the agent's own, or a trigger's. */
+/** Edits a prompt and shows its saved versions: the agent's own, or a trigger's. */
 export function PromptPanel({ prompt: api, title, hint, applies, draft, setDraft, notify }: Props) {
   const prompt = useLoad(api.get, "prompt");
   const history = useLoad(api.history, "history");
@@ -87,7 +86,6 @@ export function PromptPanel({ prompt: api, title, hint, applies, draft, setDraft
     setError(undefined);
     setDraft(next === p.text ? undefined : { text: next, version: draft?.version ?? p.version });
   };
-  const used = new Set(unknownVariables(text, {}));
   const reload = () => Promise.all([prompt.reload(), history.reload()]);
   const save = async () => {
     setBusy(true);
@@ -134,9 +132,6 @@ export function PromptPanel({ prompt: api, title, hint, applies, draft, setDraft
     >
       <div class="panel-body">
         {prompt.error && <Problem>{prompt.error}</Problem>}
-        {p.unknownVariables.length > 0 && (
-          <Problem>The agent's code no longer provides {p.unknownVariables.map((name) => `{{${name}}}`).join(", ")}. Remove it from the text.</Problem>
-        )}
         {p.editable ? (
           <form
             class="editor"
@@ -179,20 +174,6 @@ export function PromptPanel({ prompt: api, title, hint, applies, draft, setDraft
           </form>
         ) : (
           <p class="prompt">{p.text}</p>
-        )}
-        {p.variables.length > 0 && (
-          <div class="variables">
-            <p class="hint">Variables: write these in the text. The agent's code fills them in, so they stay up to date.</p>
-            {p.variables.map((v) => (
-              <details key={v.name} class="variable">
-                <summary>
-                  <span class="code">{`{{${v.name}}}`}</span>
-                  {!used.has(v.name) && <span class="muted"> Not in the text</span>}
-                </summary>
-                <p class="prompt">{v.value || "(empty)"}</p>
-              </details>
-            ))}
-          </div>
         )}
       </div>
       {open === "versions" && (
