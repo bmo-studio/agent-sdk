@@ -7,12 +7,20 @@ import type { Agent } from "../../runtime/define.js";
 import type { Job } from "../../runtime/jobs.js";
 import { createAdminUi, type AdminUi } from "../../admin/index.js";
 import { createAdminApi, MIN_TOKEN_LENGTH, type AdminApi } from "../../api/index.js";
+import { createEvalRunner, type EvalRunner } from "../../evals/runner.js";
+import { createEvalService, type EvalService } from "../../evals/service.js";
+import type { EvalSuite } from "../../evals/suite.js";
+import { createModelService, type ModelService } from "../../runtime/model-service.js";
+import { ScheduleError, type ScheduleErrorCode } from "../../runtime/schedule-service.js";
+import { AgentStore } from "../../store-sql/index.js";
 import { createRuntime, type Runtime } from "../../runtime/runtime.js";
 import { pgSource } from "../shared/pg.js";
-import { bindingServices, d1Store, durableKeyValue } from "./adapters.js";
-import { hostConfig, type CloudflareBindings } from "./config.js";
+import { bindingServices, d1Store, durableKeyValue, emptyDurableObjectStore } from "./adapters.js";
+import { evalConfig, hostConfig, type CloudflareBindings, type HostConfig } from "./config.js";
 import { cloudflareComponents, hostStatus, type GatewayState } from "./host.js";
 
+/** The platform stops an alarm after 15 minutes. */
+const MAX_EVAL_TRY_MS = 12 * 60_000;
 const LAST_TICK = "host:lastTickAt";
 
 export interface CreateWorkerOptions {
@@ -39,6 +47,11 @@ export interface CreateWorkerOptions {
    * It also encrypts the model providers' keys entered there; without it, the admin token does.
    */
   encryptionKeySecret?: string;
+  /**
+   * The questions people can put to the agent from the admin API to test it (see `defineEvals`). They run in the
+   * `Evals` Durable Object against the suite's fakes and the test databases of `bindings.evalSources`.
+   */
+  evals?: EvalSuite;
   tracer?: Tracer;
   log?: (line: string) => void;
 }
@@ -49,6 +62,16 @@ export interface AgentWorker {
   scheduled(controller: ScheduledController, env: unknown, ctx: ExecutionContext): Promise<void>;
   /** Export this class under the name the `GATEWAY` Durable Object binding uses. */
   Gateway: new (ctx: DurableObjectState, env: unknown) => DurableObject;
+  /** With `evals`, export this class under the name the `EVALS` Durable Object binding uses; it needs SQLite storage. */
+  Evals: new (ctx: DurableObjectState, env: unknown) => DurableObject;
+}
+
+/** A refusal as data: an error's class and fields do not survive a call to a Durable Object. */
+type StartReply = { ok: true; id: string } | { ok: false; code: ScheduleErrorCode; message: string; fields?: Record<string, string> };
+
+interface EvalsStub {
+  start(input: unknown, actor: string): Promise<StartReply>;
+  active(): Promise<string | null>;
 }
 
 /**
@@ -58,7 +81,43 @@ export interface AgentWorker {
  */
 export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentWorker {
   const log = options.log ?? ((line: string) => console.log(`${agent.name}: ${line}`));
+  if ((options.evals?.tryTimeoutMs ?? 0) > MAX_EVAL_TRY_MS) throw new Error(`createWorker(${agent.name}): evals.tryTimeoutMs can be at most ${MAX_EVAL_TRY_MS} on Cloudflare`);
   let cached: { env: unknown; runtime: Runtime; api: AdminApi | undefined; ui: AdminUi | undefined } | undefined;
+
+  function modelFor(config: HostConfig) {
+    if (typeof options.model === "function") return options.model(config.hostSecrets);
+    return options.api === false ? modelFromConfig(config.hostSecrets, options.model) : switchableModel(config.hostSecrets, options.model);
+  }
+
+  function encryptionFor(config: HostConfig) {
+    return {
+      token: options.api === false ? undefined : config.hostSecrets.get(options.api?.tokenSecret ?? "AGENT_ADMIN_TOKEN"),
+      encryptionKey: config.hostSecrets.get(options.encryptionKeySecret ?? "AGENT_ENCRYPTION_KEY"),
+    };
+  }
+
+  function evalsFor(env: unknown, config: HostConfig, model: ModelService): EvalService | undefined {
+    const suite = options.evals;
+    if (!suite) return undefined;
+    const { namespace, problem } = evalConfig(env, options.bindings ?? {}, Object.keys(suite.databases ?? {}));
+    const stub = () => namespace!.get(namespace!.idFromName(agent.name)) as unknown as EvalsStub;
+    const store = new AgentStore(d1Store(config.db), agent.name);
+    return createEvalService({
+      suite,
+      store,
+      clock: { now: () => Date.now() },
+      problem,
+      model,
+      runner: {
+        active: () => stub().active(),
+        async start(input, actor) {
+          const reply = await stub().start(input, actor);
+          if (!reply.ok) throw new ScheduleError(reply.code, reply.message, reply.fields);
+          return reply.id;
+        },
+      },
+    });
+  }
 
   function runtimeFor(env: unknown): Runtime {
     return hostFor(env).runtime;
@@ -67,14 +126,9 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
   function hostFor(env: unknown): { runtime: Runtime; api: AdminApi | undefined; ui: AdminUi | undefined } {
     if (cached && cached.env === env) return cached;
     const config = hostConfig(env, options.bindings);
-    const token = options.api === false ? undefined : config.hostSecrets.get(options.api?.tokenSecret ?? "AGENT_ADMIN_TOKEN");
+    const { token, encryptionKey } = encryptionFor(config);
     const runtime = createRuntime(agent, {
-      model:
-        typeof options.model === "function"
-          ? options.model(config.hostSecrets)
-          : options.api === false
-            ? modelFromConfig(config.hostSecrets, options.model)
-            : switchableModel(config.hostSecrets, options.model),
+      model: modelFor(config),
       chat: options.channel.chat({ agent, secrets: config.hostSecrets, log }),
       store: d1Store(config.db),
       queue: { enqueue: async (job) => void (await config.queue.send(job)) },
@@ -83,7 +137,7 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
       services: bindingServices(config.services),
       secrets: config.secrets,
       outbound: httpsOutbound((request) => fetch(request)),
-      encryptionKey: config.hostSecrets.get(options.encryptionKeySecret ?? "AGENT_ENCRYPTION_KEY"),
+      encryptionKey,
       fallbackEncryptionKey: token,
       host: {
         kind: "cloudflare",
@@ -95,12 +149,14 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
       ...(options.tracer ? { tracer: options.tracer } : {}),
       log,
     });
+    const evals = options.api === false ? undefined : evalsFor(env, config, runtime.model);
     const api =
       options.api === false
         ? undefined
         : createAdminApi(runtime, {
             token,
             ...(options.api?.corsOrigins ? { corsOrigins: options.api.corsOrigins } : {}),
+            ...(evals ? { evals } : {}),
             log,
           });
     const ui = options.api !== false && options.api?.ui !== false && (token?.length ?? 0) >= MIN_TOKEN_LENGTH ? createAdminUi() : undefined;
@@ -183,8 +239,62 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
     }
   }
 
+  /**
+   * Hosts the eval runner: one try per alarm, apart from the staff's queue. It is given the test databases and the suite's
+   * fakes, never the live SQL sources, services, tool secrets or chat.
+   */
+  class Evals extends DurableObject {
+    private readonly runner: EvalRunner | undefined;
+
+    constructor(state: DurableObjectState, env: unknown) {
+      super(state, env as never);
+      const suite = options.evals;
+      if (!suite || options.api === false) return;
+      const config = hostConfig(env, options.bindings);
+      const evals = evalConfig(env, options.bindings ?? {}, Object.keys(suite.databases ?? {}));
+      const { token, encryptionKey } = encryptionFor(config);
+      const store = new AgentStore(d1Store(config.db), agent.name);
+      const clock = { now: () => Date.now() };
+      this.runner = createEvalRunner({
+        agent,
+        suite,
+        model: createModelService({ model: modelFor(config), store, clock, agent: agent.name, encryptionKeys: [encryptionKey, token], audit: async () => {} }),
+        store,
+        sql: pgSource(evals.sources),
+        liveSources: Object.keys(config.sources),
+        host: {
+          state: durableKeyValue(state.storage),
+          wakeAt: (at) => state.storage.setAlarm(at),
+          tryStore: () => emptyDurableObjectStore(state.storage),
+        },
+        clock,
+        versions: evals.versions,
+        log,
+      });
+    }
+
+    async start(input: unknown, actor: string): Promise<StartReply> {
+      if (!this.runner) return { ok: false, code: "not_found", message: "this agent has no evals" };
+      try {
+        return { ok: true, id: await this.runner.start(input, actor) };
+      } catch (error) {
+        if (!(error instanceof ScheduleError)) throw error;
+        return { ok: false, code: error.code, message: error.message, ...(error.fields ? { fields: error.fields } : {}) };
+      }
+    }
+
+    async active(): Promise<string | null> {
+      return (await this.runner?.active()) ?? null;
+    }
+
+    override async alarm(): Promise<void> {
+      await this.runner?.wake();
+    }
+  }
+
   return {
     Gateway,
+    Evals,
     async fetch(request, env) {
       const { pathname } = new URL(request.url);
       if (pathname === "/health") return Response.json({ agent: agent.name, ok: true });

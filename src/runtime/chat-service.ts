@@ -88,7 +88,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       // One budget for the whole chat: the caller picks the actor's name, so a budget per name would not limit anyone.
       if (await deps.overLimit(ADMIN_CHAT)) {
         await audit("refusal", asker.id, ADMIN_CHAT, { reason: "rate" });
-        throw new ScheduleError("rate_limited", `This chat had ${agent.policy.limits.questionsPerHour} questions in the last hour, which is the agent's limit. Try again later.`);
+        throw new ScheduleError("limit", `This chat had ${agent.policy.limits.questionsPerHour} questions in the last hour, which is the agent's limit. Try again later.`);
       }
       const history = messages.slice(0, -1).map((m) => ({ authorName: asker.name, fromBot: m.role === "assistant", text: m.text, images: [] }));
       const text = deps.question(asker, last.text, history);

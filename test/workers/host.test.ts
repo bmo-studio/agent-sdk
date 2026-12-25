@@ -6,7 +6,7 @@ import { createWorker, hostConfig } from "../../src/hosts/cloudflare/index.js";
 import { cloudflareComponents, hostStatus } from "../../src/hosts/cloudflare/host.js";
 import type { RuntimeView } from "../../src/runtime/host.js";
 import type { Job } from "../../src/runtime/jobs.js";
-import { FakeDiscord, nextSnowflake } from "../../src/testing/kit.js";
+import { FakeDiscord, nextSnowflake } from "../../src/testing/kit/index.js";
 import { model, worker } from "./worker.js";
 
 let discord: FakeDiscord;
