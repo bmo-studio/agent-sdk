@@ -8,6 +8,7 @@ import { createPromptService, type PromptService } from "./prompt-service.js";
 import { createScheduleService, type ScheduleService } from "./schedule-service.js";
 import { SCHEDULE_TOOL_NAMES, scheduleTools } from "./schedules.js";
 import { chunks, defuseMentions, randomId, threadName } from "./text.js";
+import { createToolService, type ToolCatalog, type ToolService } from "./tool-service.js";
 import { DEFAULT_RESULT_LIMITS, renderResult, type ResultLimits } from "./truncate.js";
 
 export interface RuntimeDeps {
@@ -28,11 +29,14 @@ export interface Runtime {
   handle(job: Job): Promise<void>;
   /** Run on the host's cron: starts due schedules, expires confirmations, purges old audit rows. */
   tick(): Promise<void>;
+  /** The tools a question asked now would get. */
   tools(): Promise<Tool[]>;
   /** Manage schedules: what the REST API serves. */
   readonly schedules: ScheduleService;
   /** The system prompt and its saved versions. */
   readonly prompt: PromptService;
+  /** The tools in code and the settings saved for them. */
+  readonly toolSettings: ToolService;
 }
 
 export const THREAD_HISTORY = 50;
@@ -97,40 +101,51 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     bytes: agent.policy.limits.resultBytes ?? DEFAULT_RESULT_LIMITS.bytes,
   };
   const schedulesOn = agent.schedules?.enabled === true;
-  let loaded: Promise<Tool[]> | undefined;
+  let loaded: Promise<ToolCatalog> | undefined;
 
   const now = () => deps.clock.now();
   const audit = (kind: AuditKind, actorId: string | null, channelId: string | null, data: Record<string, unknown>) =>
     store.audit(now(), kind, actorId, channelId, data);
 
-  async function loadTools(): Promise<Tool[]> {
-    const tools: Tool[] = [];
+  async function loadTools(): Promise<ToolCatalog> {
+    const tools: ToolCatalog["tools"] = [];
+    const errors: ToolCatalog["errors"] = [];
     const names = new Set<string>();
-    const add = (tool: Tool) => {
+    const add = (tool: Tool, toolkit: string | null) => {
       if (names.has(tool.name)) return log(`tool ${tool.name} is defined twice; the first is kept`);
       names.add(tool.name);
-      tools.push(tool);
+      tools.push({ tool, toolkit });
     };
     for (const entry of agent.tools) {
       if (entry.kind === "tool") {
-        add(entry);
+        add(entry, null);
         continue;
       }
       try {
-        for (const tool of await entry.load({ services: deps.services, secrets: deps.secrets })) add(tool);
+        for (const tool of await entry.load({ services: deps.services, secrets: deps.secrets })) add(tool, entry.name);
       } catch (error) {
         log(`toolkit ${entry.name} did not load: ${String(error)}`);
         await audit("error", null, null, { toolkit: entry.name, error: String(error) });
+        errors.push({ toolkit: entry.name, error: String(error) });
         loaded = undefined;
       }
     }
-    if (schedulesOn && agent.schedules!.chat !== false) for (const tool of scheduleTools(store, agent.schedules!.tools)) add(tool);
-    return tools;
+    return { tools, errors };
   }
 
-  function tools(): Promise<Tool[]> {
-    loaded ??= loadTools();
-    return loaded;
+  // What the code defines is loaded once; the saved settings are read for every run, as another isolate may have changed them.
+  const prompt = createPromptService({ agent, store, clock: deps.clock, audit });
+  const toolSettings = createToolService({
+    store,
+    clock: deps.clock,
+    catalog: () => (loaded ??= loadTools()),
+    builtIn: (usable) => (schedulesOn && agent.schedules!.chat !== false ? scheduleTools(store, agent.schedules!.tools.filter((name) => usable.has(name))) : []),
+    prompt: () => prompt.current(),
+    audit,
+  });
+
+  async function tools(): Promise<Tool[]> {
+    return (await toolSettings.resolve()).filter((t) => t.enabled).map((t) => t.tool);
   }
 
   function toolContext(asker: Asker, channelId: string, homeChannelId: string | undefined, scheduled: boolean): ToolContext {
@@ -356,12 +371,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     if (!(await store.settleConfirmation(id, "pending", "confirmed", now()))) return;
     await audit("confirmation", click.user.id, click.channelId, { id, tool: confirmation.tool, status: "confirmed" });
     await finishConfirmation(confirmation, `Confirmed by ${click.user.name}; running…`);
-    const tool = (await tools()).find((t) => t.name === confirmation.tool);
+    const known = (await toolSettings.resolve()).find((t) => t.code.name === confirmation.tool);
     const asker = { id: confirmation.askerId, name: confirmation.askerName };
     let status: "done" | "failed" = "failed";
     let text: string;
     try {
-      if (!tool) throw new Error(`tool ${confirmation.tool} is not available`);
+      if (!known) throw new Error(`tool ${confirmation.tool} is not available`);
+      if (!known.enabled) throw new Error("the tool was turned off");
+      const { tool } = known;
       const value = await tracer.span(`tool ${tool.name}`, { tool: tool.name, confirmed: true }, () =>
         tool.run(toolContext(asker, confirmation.channelId, confirmation.homeChannelId ?? undefined, confirmation.scheduled), confirmation.input),
       );
@@ -400,14 +417,23 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       await audit("refusal", asker.id, schedule.channelId, { reason: "channel", schedule: schedule.id });
       return finish("refused", "its channel is no longer one of the agent's channels");
     }
+    const listed = new Set(schedule.tools.filter((name) => agent.schedules?.tools.includes(name) && !SCHEDULE_TOOL_NAMES.has(name)));
+    const known = (await toolSettings.resolve()).filter((t) => listed.has(t.code.name));
+    // Nobody waits on a run that was not made in chat, so it gets no tool that needs Confirm.
+    const runTools = known.filter((t) => t.enabled && (!operator || t.tool.approval === "auto")).map((t) => t.tool);
+    if (!runTools.length) {
+      const reasons = schedule.tools.map((name) => {
+        const found = known.find((t) => t.code.name === name);
+        return `${name} ${!found ? "is not available" : !found.enabled ? "is turned off" : "needs Confirm"}`;
+      });
+      await audit("refusal", asker.id, schedule.channelId, { reason: "tools", schedule: schedule.id });
+      return finish("refused", `it has no tool it can use: ${reasons.join(", ")}`);
+    }
     if (operator ? await overBudget() : await overLimit(asker.id)) {
       await audit("refusal", asker.id, schedule.channelId, { reason: "rate", schedule: schedule.id });
       return finish("refused", operator ? "the daily budget for scheduled runs is spent" : "its creator's hourly limit is spent");
     }
     await audit("schedule", asker.id, schedule.channelId, { schedule: schedule.id, prompt: schedule.prompt, trigger });
-    const permitted = new Set(schedule.tools.filter((name) => agent.schedules?.tools.includes(name) && !SCHEDULE_TOOL_NAMES.has(name)));
-    // Nobody waits on a run that was not made in chat, so it gets no tool that needs Confirm.
-    const runTools = (await tools()).filter((tool) => permitted.has(tool.name) && (!operator || tool.approval === "auto"));
     const title = schedule.name ? `"${schedule.name}"` : `for ${asker.name}`;
     const heading = `Scheduled run ${title} (schedule ${schedule.id})`;
     // An operator wrote the prompt of a code or API schedule, so it is an instruction. A chat schedule's prompt
@@ -446,7 +472,6 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
   }
 
-  const prompt = createPromptService({ agent, store, clock: deps.clock, audit });
   const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools, audit });
 
   return {
@@ -454,6 +479,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     tools,
     schedules,
     prompt,
+    toolSettings,
     async handle(job) {
       await store.migrate();
       const key = jobKey(job);

@@ -9,6 +9,7 @@ export type {
   ScheduleUpdate,
   ScheduleView,
 } from "../runtime/schedule-service.js";
+export type { ToolInput, ToolkitError, ToolsView, ToolVersionView, ToolView, UnusedToolSettings } from "../runtime/tool-service.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
 
 export interface AdminApiOptions {
@@ -88,6 +89,7 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET /schedules`, `POST /schedules`, `POST /schedules/preview` (next run times of a cron)
  * - `GET|PATCH|DELETE /schedules/:id`, `POST /schedules/:id/pause|resume|run`, `GET /schedules/:id/runs`
  * - `GET|PUT /prompt`, `GET /prompt/history`: the system prompt and its saved versions
+ * - `GET /tools`, `PUT /tools/:name`, `GET /tools/:name/history`: the tools in code and the settings saved for them
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
  * the audit log (default "api").
@@ -133,6 +135,20 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
       if (id === "history") {
         only("GET");
         return json(200, { versions: await runtime.prompt.history() });
+      }
+    }
+    if (resource === "tools") {
+      if (id === undefined) {
+        only("GET");
+        return json(200, await runtime.toolSettings.list());
+      }
+      if (action === undefined) {
+        only("PUT");
+        return json(200, await runtime.toolSettings.update(id, await readJson(request), actor));
+      }
+      if (action === "history") {
+        only("GET");
+        return json(200, { versions: await runtime.toolSettings.history(id) });
       }
     }
     if (resource !== "schedules") throw new ScheduleError("not_found", "no such route");

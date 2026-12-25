@@ -194,8 +194,11 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
     return after + Math.max(schedule.everyMinutes, 60) * 60_000;
   }
 
-  /** Checks the timing, channel and tools of an API schedule; returns the problems by field. */
-  async function check(fields: { cron: string; timezone: string; channelId: string; tools: string[] }): Promise<Record<string, string>> {
+  /**
+   * Checks the timing, channel and tools of an API schedule; returns the problems by field. An update passes the
+   * tools the schedule already has: one of them may be turned off for now, and the runs go on without it.
+   */
+  async function check(fields: { cron: string; timezone: string; channelId: string; tools: string[] }, current: string[] = []): Promise<Record<string, string>> {
     const problems: Record<string, string> = {};
     if (!isTimeZone(fields.timezone)) problems.timezone = `${fields.timezone} is not a time zone`;
     else {
@@ -209,7 +212,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
     }
     if (!agent.access.channels.includes(fields.channelId)) problems.channelId = "not one of the agent's channels";
     const usable = new Set((await schedulableTools()).map((tool) => tool.name));
-    const bad = fields.tools.filter((name) => !usable.has(name));
+    const bad = fields.tools.filter((name) => !usable.has(name) && !current.includes(name));
     if (bad.length) problems.tools = `not usable by a schedule: ${bad.join(", ")}`;
     return problems;
   }
@@ -323,7 +326,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
         channelId: value.channelId ?? current.channelId,
         tools: value.tools ? [...new Set(value.tools)] : current.tools,
       };
-      const problems = await check(merged);
+      const problems = await check(merged, current.tools);
       if (Object.keys(problems).length) throw new ScheduleError("invalid", "the schedule is not valid", problems);
       const cron = parseCron(merged.cron).source;
       const changes: ScheduleChanges = {

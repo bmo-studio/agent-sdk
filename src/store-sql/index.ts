@@ -12,6 +12,7 @@ export type AuditKind =
   | "schedule"
   | "schedule_change"
   | "prompt_change"
+  | "tool_change"
   | "error";
 
 export interface AuditRow {
@@ -108,6 +109,21 @@ export interface PromptVersion {
   createdBy: string;
 }
 
+/** What people saved for a tool in place of its code; `null` follows the code. */
+export interface ToolSettings {
+  enabled: boolean | null;
+  approval: "confirm" | null;
+  description: string | null;
+}
+
+export interface ToolSettingsVersion extends ToolSettings {
+  tool: string;
+  /** Counts up from 1 for each tool. */
+  version: number;
+  createdAt: number;
+  createdBy: string;
+}
+
 const applied = new WeakSet<SqlStore>();
 
 /** Applies the schema once per store object. Every statement is idempotent, so concurrent isolates are safe. */
@@ -186,6 +202,18 @@ function toRun(row: Row): ScheduleRun {
   };
 }
 
+function toToolSettings(row: Row): ToolSettingsVersion {
+  return {
+    tool: str(row.tool),
+    version: num(row.version),
+    enabled: row.enabled == null ? null : num(row.enabled) === 1,
+    approval: row.approval === "confirm" ? "confirm" : null,
+    description: row.description == null ? null : str(row.description),
+    createdAt: num(row.created_at),
+    createdBy: str(row.created_by),
+  };
+}
+
 const CONFIRMATION_SELECT = `SELECT c.*, h.home_channel_id
   FROM agent_confirmations c LEFT JOIN agent_confirmation_homes h ON h.agent = c.agent AND h.id = c.id`;
 
@@ -235,6 +263,43 @@ export class AgentStore {
       `INSERT OR IGNORE INTO agent_prompts (agent, version, text, created_at, created_by)
        SELECT ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM agent_prompts WHERE agent = ?) = ?`,
       [this.agent, base + 1, prompt.text, prompt.createdAt, prompt.createdBy, this.agent, base],
+    );
+    return changes > 0;
+  }
+
+  async toolSettings(tool: string, limit: number): Promise<ToolSettingsVersion[]> {
+    const rows = await this.sql.all("SELECT * FROM agent_tool_settings WHERE agent = ? AND tool = ? ORDER BY version DESC LIMIT ?", [this.agent, tool, limit]);
+    return rows.map(toToolSettings);
+  }
+
+  /** The latest version of every tool that has one. */
+  async latestToolSettings(): Promise<ToolSettingsVersion[]> {
+    const rows = await this.sql.all(
+      `SELECT t.* FROM agent_tool_settings t
+       WHERE t.agent = ? AND t.version = (SELECT MAX(version) FROM agent_tool_settings WHERE agent = t.agent AND tool = t.tool) ORDER BY t.tool`,
+      [this.agent],
+    );
+    return rows.map(toToolSettings);
+  }
+
+  /** Saves the version after `base`, or returns false when `base` is no longer the latest. */
+  async saveToolSettings(tool: string, settings: Omit<ToolSettingsVersion, "tool" | "version">, base: number): Promise<boolean> {
+    const { changes } = await this.sql.run(
+      `INSERT OR IGNORE INTO agent_tool_settings (agent, tool, version, enabled, approval, description, created_at, created_by)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM agent_tool_settings WHERE agent = ? AND tool = ?) = ?`,
+      [
+        this.agent,
+        tool,
+        base + 1,
+        settings.enabled === null ? null : settings.enabled ? 1 : 0,
+        settings.approval,
+        settings.description,
+        settings.createdAt,
+        settings.createdBy,
+        this.agent,
+        tool,
+        base,
+      ],
     );
     return changes > 0;
   }

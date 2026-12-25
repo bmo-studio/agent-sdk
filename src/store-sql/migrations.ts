@@ -133,6 +133,24 @@ export const MIGRATIONS: { id: number; name: string; statements: string[] }[] = 
 )`,
     ],
   },
+  {
+    // 5 is taken by the hook prompts.
+    id: 6,
+    name: "tool_settings",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS agent_tool_settings (
+  agent TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  enabled INTEGER,
+  approval TEXT,
+  description TEXT,
+  created_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL,
+  PRIMARY KEY (agent, tool, version)
+)`,
+    ],
+  },
 ];
 
 /** The migrations as one SQL file per migration, for `wrangler d1 migrations`. */

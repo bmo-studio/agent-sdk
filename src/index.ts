@@ -15,6 +15,8 @@ export type {
   ScheduleRunStatus,
   ScheduleSource,
   ScheduleTrigger,
+  ToolSettings,
+  ToolSettingsVersion,
 } from "./store-sql/index.js";
 export { createAdminApi, MIN_TOKEN_LENGTH, type AdminApi, type AdminApiOptions } from "./api/index.js";
 export { createAdminUi, type AdminUi, type AdminUiOptions } from "./admin/index.js";
