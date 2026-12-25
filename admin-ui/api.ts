@@ -3,13 +3,12 @@ import type { McpServerJson, McpServersJson } from "../src/runtime/mcp-config.js
 import type { McpInput, McpPreview, McpServerView, McpView } from "../src/runtime/mcp-service.js";
 import type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../src/runtime/model-service.js";
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
-import type { AgentInfo as ScheduleInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
+import type { AgentInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
 import type { ConnectionState, HostRole, RuntimeView } from "../src/runtime/host.js";
 import type { ToolInput, ToolsView, ToolVersionView, ToolView } from "../src/runtime/tool-service.js";
 import type { TriggerRunView, TriggerView } from "../src/runtime/trigger-service.js";
 
-export type AgentInfo = ScheduleInfo & { chat: boolean };
-export type { ConnectionState, HostRole, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView, TriggerRunView, TriggerView };
+export type { AgentInfo, ConnectionState, HostRole, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView, TriggerRunView, TriggerView };
 
 const TOKEN_KEY = "agent-admin-token";
 

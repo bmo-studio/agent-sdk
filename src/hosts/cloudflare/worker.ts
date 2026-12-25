@@ -29,10 +29,10 @@ export interface CreateWorkerOptions {
   /**
    * The management REST API under `/api/v1` (see `createAdminApi`). It is on when the secret named by
    * `tokenSecret` (default `AGENT_ADMIN_TOKEN`) holds a token of at least 32 characters; `false` turns it off.
-   * With it comes the admin UI under `/admin`, unless `ui` is `false`. `chat: true` also lets whoever holds the token
+   * With it comes the admin UI under `/admin`, unless `ui` is `false`. Whoever holds the token can
    * talk to the agent there, with all its tools.
    */
-  api?: false | { tokenSecret?: string; corsOrigins?: string[]; ui?: boolean; chat?: boolean };
+  api?: false | { tokenSecret?: string; corsOrigins?: string[]; ui?: boolean };
   /**
    * The secret whose value encrypts the tokens of MCP servers added in the admin UI. Default `AGENT_ENCRYPTION_KEY`;
    * without at least 32 characters in it, such a token cannot be saved. Changing it makes the saved ones unreadable.
@@ -101,7 +101,6 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
         : createAdminApi(runtime, {
             token,
             ...(options.api?.corsOrigins ? { corsOrigins: options.api.corsOrigins } : {}),
-            ...(options.api?.chat ? { chat: true } : {}),
             log,
           });
     const ui = options.api !== false && options.api?.ui !== false && (token?.length ?? 0) >= MIN_TOKEN_LENGTH ? createAdminUi() : undefined;

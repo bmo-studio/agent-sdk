@@ -428,9 +428,9 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 
 | Method and path | Does |
 | --- | --- |
-| `GET /agent` | the agent's name, channels, retention, schedule settings and the tools a schedule may use, and whether the chat is on |
+| `GET /agent` | the agent's name, channels, retention, schedule settings and the tools a schedule may use |
 | `GET /runtime` | where the agent runs: the host, its channel and components, whether it is connected, and when its clock last ticked |
-| `POST /chat` | with `api.chat` on: answers `{ messages: [{ role, text }] }`, the conversation with the question last, as Server-Sent Events (see Chat); 429 over the hourly limit |
+| `POST /chat` | answers `{ messages: [{ role, text }] }`, the conversation with the question last, as Server-Sent Events (see Chat); 429 over the hourly limit |
 | `POST /chat/confirmations/:id` | `{ action: "confirm" \| "cancel" }` for a tool call of the chat; returns how the tool ended, or 409 when it was already answered or expired |
 | `GET /prompt` | the system prompt in use, its version and the default from code |
 | `PUT /prompt` | saves `{ text, version }`: `version` is the one the edit started from (409 if it is no longer the latest), `text: null` goes back to the default |
@@ -479,12 +479,8 @@ the secret. The audit log records every change made here as `admin-ui`, not who 
 
 #### Chat
 
-The Chat page talks to the agent directly. It is off by default, because it widens what the admin token gives: whoever
-holds it can then read whatever the agent's tools can read, and confirm what they can write. Turn it on with
-
-```ts
-createWorker(agent, { /* ... */ api: { chat: true } }); // elsewhere: createAdminApi(runtime, { token, chat: true })
-```
+The Chat page talks to the agent directly. Whoever holds the admin token can therefore read whatever the agent's tools
+can read, and confirm what they can write. `api: false` turns off the whole API, and the chat with it.
 
 - A question gets the agent's prompt, model, limits and all its tools, like one in a channel that no trigger covers:
   triggers and their instructions do not apply, nor does `access`, and nothing is posted in a channel. The `schedule_*` tools are left out, since a schedule posts where it was made.

@@ -26,11 +26,6 @@ export interface AdminApiOptions {
   basePath?: string;
   /** Browser origins allowed to call the API (CORS). Default none. */
   corsOrigins?: string[];
-  /**
-   * Lets callers talk to the agent (`/chat`). Default false: with it, whoever holds the token can read what the
-   * agent's tools can read, and confirm what its tools can write.
-   */
-  chat?: boolean;
   log?: (line: string) => void;
 }
 
@@ -128,9 +123,9 @@ async function readJson(request: Request): Promise<unknown> {
 /**
  * The agent's management API, over web-standard Request and Response so any host can serve it:
  *
- * - `GET /agent`: name, channels, schedule settings and the tools a schedule may use, and whether the chat is on
+ * - `GET /agent`: name, channels, schedule settings and the tools a schedule may use
  * - `GET /runtime`: where the agent runs, its components and whether it is connected
- * - `POST /chat` (answers with an event stream), `POST /chat/confirmations/:id`: talk to the agent, when `chat` is on
+ * - `POST /chat` (answers with an event stream), `POST /chat/confirmations/:id`: talk to the agent
  * - `GET /schedules`, `POST /schedules`, `POST /schedules/preview` (next run times of a cron)
  * - `GET|PATCH|DELETE /schedules/:id`, `POST /schedules/:id/pause|resume|run`, `GET /schedules/:id/runs`
  * - `GET|PUT /prompt`, `GET /prompt/history`: the system prompt and its saved versions
@@ -190,10 +185,9 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
 
     if (resource === "agent" && id === undefined) {
       only("GET");
-      return json(200, { ...(await schedules.info()), chat: options.chat === true });
+      return json(200, await schedules.info());
     }
     if (resource === "chat") {
-      if (!options.chat) throw new ScheduleError("off", "the chat is off for this agent");
       only("POST");
       if (id === undefined) return eventStream(await runtime.chat.ask(await readJson(request), actor));
       if (id === "confirmations" && action !== undefined) return json(200, await runtime.chat.decide(action, await readJson(request), actor));

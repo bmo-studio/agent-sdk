@@ -12,8 +12,8 @@ let h: Harness;
 let model: ScriptedModel;
 let api: AdminApi;
 
-const post = async (path: string, body: unknown, on = api) =>
-  (await on(new Request(`https://agent.test/api/v1${path}`, { method: "POST", headers, body: JSON.stringify(body) })))!;
+const post = async (path: string, body: unknown) =>
+  (await api(new Request(`https://agent.test/api/v1${path}`, { method: "POST", headers, body: JSON.stringify(body) })))!;
 const user = (text: string) => ({ role: "user", text });
 const eventsOf = async (response: Response) =>
   (await response.text())
@@ -26,7 +26,7 @@ const decide = (id: string, action: string) => post(`/chat/confirmations/${id}`,
 async function start(using: ModelClient) {
   h = await createHarness({ agent: echoAgent, model: using, store: nodeSqliteStore() });
   await h.start();
-  api = createAdminApi(h.runtime, { token: TOKEN, chat: true });
+  api = createAdminApi(h.runtime, { token: TOKEN });
 }
 
 /** Asks for a note and returns its confirmation. */
@@ -44,14 +44,10 @@ beforeEach(async () => {
 });
 
 describe("the admin chat API", () => {
-  it("is off unless the host turns it on, and needs the token", async () => {
-    const off = createAdminApi(h.runtime, { token: TOKEN });
-    expect((await post("/chat", { messages: [user("hi")] }, off)).status).toBe(409);
-    expect((await post("/chat/confirmations/x", { action: "confirm" }, off)).status).toBe(409);
-    for (const [on, chat] of [[off, false], [api, true]] as const) {
-      expect(await (await on(new Request("https://agent.test/api/v1/agent", { headers })))!.json()).toMatchObject({ chat });
+  it("needs the token", async () => {
+    for (const path of ["/chat", "/chat/confirmations/x"]) {
+      expect((await api(new Request(`https://agent.test/api/v1${path}`, { method: "POST", body: "{}" })))?.status).toBe(401);
     }
-    expect((await api(new Request("https://agent.test/api/v1/chat", { method: "POST", body: "{}" })))?.status).toBe(401);
     expect(model.requests).toHaveLength(0);
   });
 

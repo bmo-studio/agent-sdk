@@ -618,7 +618,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
         section === "agent" ? (
           <AgentPage key="agent" {...page} {...draftOf("")} />
         ) : section === "chat" ? (
-          <ChatPage key="chat" session={session} agent={page.info.name} on={page.info.chat} />
+          <ChatPage key="chat" session={session} agent={page.info.name} />
         ) : section === "triggers" ? (
           id ? (
             <TriggerPage key={id} id={id} {...page} {...draftOf(id)} />
