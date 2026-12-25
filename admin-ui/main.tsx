@@ -2,6 +2,7 @@ import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
+import { ModelPage } from "./model-page.js";
 import { PromptPage, type PromptDraft } from "./prompt-page.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
 import { Confirm, Enabled, fontFor, Icon, messageOf, Page, Panel, Problem, Status, useLoad } from "./ui.js";
@@ -10,7 +11,7 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-function useRoute(): { page: "prompt" | "schedules"; id?: string | undefined } {
+function useRoute(): { page: "model" | "prompt" | "schedules"; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
     const update = () => setHash(location.hash);
@@ -18,6 +19,7 @@ function useRoute(): { page: "prompt" | "schedules"; id?: string | undefined } {
     return () => removeEventListener("hashchange", update);
   }, []);
   if (hash === "#/prompt") return { page: "prompt" };
+  if (hash === "#/model") return { page: "model" };
   const id = /^#\/schedules\/(.+)$/.exec(hash)?.[1];
   try {
     return { page: "schedules", id: id && decodeURIComponent(id) };
@@ -491,6 +493,10 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
               <Icon name="prompt" />
               Prompt
             </a>
+            <a href="#/model" aria-current={route === "model" ? "page" : undefined}>
+              <Icon name="model" />
+              Model
+            </a>
           </nav>
           <button class="ghost" onClick={onSignOut}>
             <Icon name="signOut" />
@@ -501,6 +507,8 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
       {page ? (
         route === "prompt" ? (
           <PromptPage api={api} draft={draft} setDraft={setDraft} notify={page.notify} />
+        ) : route === "model" ? (
+          <ModelPage api={api} />
         ) : id ? (
           <Detail key={id} id={id} {...page} />
         ) : (

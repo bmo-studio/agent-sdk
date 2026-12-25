@@ -1,3 +1,4 @@
+import type { ModelChoice } from "../models/types.js";
 import type { SqlStore } from "../ports.js";
 import { MIGRATIONS } from "./migrations.js";
 
@@ -12,6 +13,7 @@ export type AuditKind =
   | "schedule"
   | "schedule_change"
   | "prompt_change"
+  | "model_change"
   | "error";
 
 export interface AuditRow {
@@ -104,6 +106,15 @@ export interface PromptVersion {
   version: number;
   /** `null` goes back to the default from code. */
   text: string | null;
+  createdAt: number;
+  createdBy: string;
+}
+
+export interface ModelVersion {
+  /** Counts up from 1 for each agent. */
+  version: number;
+  /** `null` goes back to the deployment's model. */
+  choice: ModelChoice | null;
   createdAt: number;
   createdBy: string;
 }
@@ -235,6 +246,33 @@ export class AgentStore {
       `INSERT OR IGNORE INTO agent_prompts (agent, version, text, created_at, created_by)
        SELECT ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM agent_prompts WHERE agent = ?) = ?`,
       [this.agent, base + 1, prompt.text, prompt.createdAt, prompt.createdBy, this.agent, base],
+    );
+    return changes > 0;
+  }
+
+  async models(limit: number): Promise<ModelVersion[]> {
+    const rows = await this.sql.all("SELECT version, provider, model, effort, created_at, created_by FROM agent_models WHERE agent = ? ORDER BY version DESC LIMIT ?", [
+      this.agent,
+      limit,
+    ]);
+    return rows.map((row) => ({
+      version: num(row.version),
+      choice: row.provider == null ? null : { provider: str(row.provider), model: str(row.model), effort: row.effort == null ? null : str(row.effort) },
+      createdAt: num(row.created_at),
+      createdBy: str(row.created_by),
+    }));
+  }
+
+  async latestModel(): Promise<ModelVersion | undefined> {
+    return (await this.models(1))[0];
+  }
+
+  /** Saves the version after `base`, or returns false when `base` is no longer the latest. */
+  async saveModel({ choice, createdAt, createdBy }: Omit<ModelVersion, "version">, base: number): Promise<boolean> {
+    const { changes } = await this.sql.run(
+      `INSERT OR IGNORE INTO agent_models (agent, version, provider, model, effort, created_at, created_by)
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM agent_models WHERE agent = ?) = ?`,
+      [this.agent, base + 1, choice?.provider ?? null, choice?.model ?? null, choice?.effort ?? null, createdAt, createdBy, this.agent, base],
     );
     return changes > 0;
   }

@@ -84,6 +84,7 @@ const ICONS = {
   check: "m5 12 4 4L19 6",
   chevron: "m9 6 6 6-6 6",
   layers: "m3 8 9-5 9 5-9 5zm0 4 9 5 9-5m-18 4 9 5 9-5",
+  model: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
   menu: "M4 6h16M4 12h16M4 18h16",
   plus: "M12 5v14M5 12h14",
   prompt: "M4 5h16M4 10h16M4 15h10M4 20h6",
