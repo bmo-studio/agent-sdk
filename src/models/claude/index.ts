@@ -1,18 +1,26 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { AssistantPart, ModelClient, ModelMessage, ModelRequest, ModelResponse, StopReason } from "../types.js";
+import type { AssistantPart, ListedModel, ModelClient, ModelMessage, ModelRequest, ModelResponse, StopReason } from "../types.js";
+
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
 
 export interface ClaudeOptions {
   apiKey: string;
   model?: string;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
-  /** Server-side refusal fallbacks ("default" routing). On by default; set false to turn off. */
+  /** Default "medium"; `null` sends none, so the model's own default applies. */
+  effort?: ClaudeEffort | null;
+  /** Server-side refusal fallbacks ("default" routing). On by default for the models that have them; set false to turn off. */
   fallbacks?: boolean;
+  /** Retries after a 429, a 5xx or a lost connection. Default 2. */
+  retries?: number;
   baseURL?: string;
   fetch?: typeof fetch;
 }
 
 export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
+export const DEFAULT_CLAUDE_EFFORT: ClaudeEffort = "medium";
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+const NO_FALLBACK = /^claude-haiku-/;
 
 type Block = Anthropic.Beta.Messages.BetaContentBlockParam;
 
@@ -61,18 +69,36 @@ function stopReason(reason: string | null): StopReason {
   }
 }
 
-/** Claude behind the `ModelClient` interface: adaptive thinking, prompt caching, streaming. */
-export function claude(options: ClaudeOptions): ModelClient {
-  const client = new Anthropic({
+function connect(options: Omit<ClaudeOptions, "model">): Anthropic {
+  return new Anthropic({
     apiKey: options.apiKey,
     ...(options.baseURL ? { baseURL: options.baseURL } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.retries === undefined ? {} : { maxRetries: options.retries }),
   });
+}
+
+/** The models that take images and adaptive thinking, both of which `claude()` relies on. */
+export async function listClaudeModels(options: Omit<ClaudeOptions, "model" | "effort" | "fallbacks">): Promise<ListedModel[]> {
+  const found: { id: string; efforts: string[]; released: number }[] = [];
+  for await (const { id, capabilities, lifecycle, created_at } of connect(options).models.list({ limit: 100 })) {
+    if (lifecycle === "retired" || !capabilities?.image_input?.supported || !capabilities.thinking?.types?.adaptive?.supported) continue;
+    const { effort } = capabilities;
+    found.push({ id, efforts: CLAUDE_EFFORTS.filter((level) => effort?.[level]?.supported), released: Date.parse(created_at) || 0 });
+  }
+  return found.sort((a, b) => b.released - a.released).map(({ id, efforts }) => ({ id, efforts }));
+}
+
+/** Claude behind the `ModelClient` interface: adaptive thinking, prompt caching, streaming. */
+export function claude(options: ClaudeOptions): ModelClient {
+  const client = connect(options);
   const model = options.model ?? DEFAULT_CLAUDE_MODEL;
-  const fallbacks = options.fallbacks ?? true;
+  const fallbacks = options.fallbacks ?? !NO_FALLBACK.test(model);
+  const effort = options.effort === undefined ? DEFAULT_CLAUDE_EFFORT : options.effort;
 
   return {
     id: model,
+    provider: "claude",
     async complete(request: ModelRequest): Promise<ModelResponse> {
       const tools = request.tools.map((tool, index) => ({
         name: tool.name,
@@ -87,7 +113,7 @@ export function claude(options: ClaudeOptions): ModelClient {
         messages: toParams(request.messages),
         ...(tools.length ? { tools } : {}),
         thinking: { type: "adaptive" },
-        output_config: { effort: options.effort ?? "medium" },
+        ...(effort ? { output_config: { effort } } : {}),
         cache_control: { type: "ephemeral" },
         ...(fallbacks ? { betas: [FALLBACK_BETA], fallbacks: "default" as const } : {}),
       });

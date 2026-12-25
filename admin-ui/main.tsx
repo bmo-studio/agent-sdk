@@ -2,9 +2,12 @@ import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
+import { McpPage, McpServerPage } from "./mcp-page.js";
+import { ModelPage } from "./model-page.js";
 import { PromptPanel, type PromptDraft } from "./prompt-panel.js";
 import { RuntimePage } from "./runtime-page.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
+import { missingFor, ToolPage, ToolsPage } from "./tools-page.js";
 import { TriggerPage, Triggers } from "./trigger-pages.js";
 import { Confirm, Enabled, Fact, fontFor, Icon, messageOf, Page, Panel, Problem, Status, useLoad } from "./ui.js";
 
@@ -12,7 +15,7 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-type Section = "agent" | "triggers" | "schedules" | "runtime";
+type Section = "agent" | "triggers" | "schedules" | "tools" | "mcp" | "model" | "runtime";
 
 function useRoute(): { section: Section; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
@@ -22,7 +25,8 @@ function useRoute(): { section: Section; id?: string | undefined } {
     return () => removeEventListener("hashchange", update);
   }, []);
   if (hash === "#/runtime") return { section: "runtime" };
-  const [, section, id] = /^#\/(triggers|schedules)(?:\/(.+))?$/.exec(hash) ?? [];
+  if (hash === "#/model") return { section: "model" };
+  const [, section, id] = /^#\/(triggers|schedules|tools|mcp)(?:\/(.+))?$/.exec(hash) ?? [];
   if (!section) return { section: "agent" };
   try {
     return { section: section as Section, id: id && decodeURIComponent(id) };
@@ -257,6 +261,7 @@ const Runs = ({ runs, timezone }: { runs: ScheduleRunView[]; timezone: string | 
 function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   const schedule = useLoad(() => api.get(id), id);
   const runs = useLoad(() => api.runs(id), id);
+  const tools = useLoad(api.tools, "tools");
   const [open, setOpen] = useState<"edit" | "prompt" | "code prompt" | "run" | "delete">();
   const [busy, setBusy] = useState(false);
   const [pollUntil, setPollUntil] = useState(0);
@@ -341,7 +346,18 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
             <span class="code">{s.channelId}</span>
           </Fact>
           <Fact label="Tools">
-            <span class="code">{s.tools.join(", ")}</span>
+            {s.tools.map((name) => {
+              const missing = missingFor(s.source, name, tools.data);
+              return (
+                <span key={name} class="named">
+                  <span class="code">{name}</span>
+                  {missing && <span class="badge refused">{missing}</span>}
+                </span>
+              );
+            })}
+            {tools.data && s.tools.every((name) => missingFor(s.source, name, tools.data)) && (
+              <span class="hint">It has no tool it can use, so its runs are refused.</span>
+            )}
           </Fact>
           <Fact label="Created">
             {formatTime(s.createdAt, s.timezone)}
@@ -467,21 +483,22 @@ const AgentPage = ({ api, info, notify, ...drafts }: PageProps & Drafts) => (
   </Page>
 );
 
+const currentIf = (is: boolean) => (is ? ("page" as const) : undefined);
+
+/** A menu group opens when one of its pages is shown and closes when the person leaves it. */
+function useGroup(inside: boolean) {
+  const [open, setOpen] = useState(inside);
+  useEffect(() => setOpen(inside), [inside]);
+  return [open, setOpen] as const;
+}
+
 /** Triggers and, under it, each message trigger and the schedules. The word is a link; the arrow only shows or hides the rest. */
-function Menu(props: { section: Section; id: string | undefined; triggers: { key: string; name: string }[] }) {
-  const { section, id, triggers } = props;
-  const inTriggers = section === "triggers" || section === "schedules";
-  const [open, setOpen] = useState(inTriggers);
-  useEffect(() => setOpen(inTriggers), [inTriggers]);
-  const current = (is: boolean) => (is ? ("page" as const) : undefined);
+function TriggersMenu({ section, id, triggers }: { section: Section; id: string | undefined; triggers: { key: string; name: string }[] }) {
+  const [open, setOpen] = useGroup(section === "triggers" || section === "schedules");
   return (
     <>
-      <a href="#/" aria-current={current(section === "agent")}>
-        <Icon name="prompt" />
-        Agent
-      </a>
       <div class="group">
-        <a href="#/triggers" aria-current={current(section === "triggers" && !id)}>
+        <a href="#/triggers" aria-current={currentIf(section === "triggers" && !id)}>
           <Icon name="trigger" />
           Triggers
         </a>
@@ -491,18 +508,40 @@ function Menu(props: { section: Section; id: string | undefined; triggers: { key
       </div>
       <div id="menu-triggers" class="children" hidden={!open}>
         {triggers.map((t) => (
-          <a key={t.key} class={fontFor(t.name)} href={`#/triggers/${encodeURIComponent(t.key)}`} aria-current={current(section === "triggers" && id === t.key)}>
+          <a key={t.key} class={fontFor(t.name)} href={`#/triggers/${encodeURIComponent(t.key)}`} aria-current={currentIf(section === "triggers" && id === t.key)}>
             {t.name}
           </a>
         ))}
-        <a href="#/schedules" aria-current={current(section === "schedules")}>
+        <a href="#/schedules" aria-current={currentIf(section === "schedules")}>
           Schedules
         </a>
       </div>
-      <a href="#/runtime" aria-current={current(section === "runtime")}>
-        <Icon name="runtime" />
-        Runtime
-      </a>
+    </>
+  );
+}
+
+const CAPABILITIES: { section: Section; title: string }[] = [
+  { section: "tools", title: "Tools" },
+  { section: "mcp", title: "MCP servers" },
+];
+
+/** Has no page of its own, so the whole row shows or hides what is under it. */
+function CapabilitiesMenu({ section }: { section: Section }) {
+  const [open, setOpen] = useGroup(CAPABILITIES.some((c) => c.section === section));
+  return (
+    <>
+      <button class="ghost fold" aria-expanded={open} aria-controls="menu-capabilities" onClick={() => setOpen(!open)}>
+        <Icon name="layers" />
+        Capabilities
+        <Icon name="chevron" size={14} />
+      </button>
+      <div id="menu-capabilities" class="children" hidden={!open}>
+        {CAPABILITIES.map((c) => (
+          <a key={c.section} href={`#/${c.section}`} aria-current={currentIf(section === c.section)}>
+            {c.title}
+          </a>
+        ))}
+      </div>
     </>
   );
 }
@@ -545,7 +584,20 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
         </div>
         <div id="menu" class={menu ? "open" : undefined}>
           <nav aria-label="Sections" onClick={(event) => (event.target as Element).closest("a") && setMenu(false)}>
-            <Menu section={section} id={id} triggers={triggers.data ?? []} />
+            <a href="#/" aria-current={currentIf(section === "agent")}>
+              <Icon name="prompt" />
+              Agent
+            </a>
+            <TriggersMenu section={section} id={id} triggers={triggers.data ?? []} />
+            <CapabilitiesMenu section={section} />
+            <a href="#/model" aria-current={currentIf(section === "model")}>
+              <Icon name="model" />
+              Model
+            </a>
+            <a href="#/runtime" aria-current={currentIf(section === "runtime")}>
+              <Icon name="runtime" />
+              Runtime
+            </a>
           </nav>
           <button class="ghost" onClick={onSignOut}>
             <Icon name="signOut" />
@@ -562,6 +614,20 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
           ) : (
             <Triggers key="triggers" {...page} />
           )
+        ) : section === "mcp" ? (
+          id ? (
+            <McpServerPage key={id} id={id} {...page} />
+          ) : (
+            <McpPage key="mcp" {...page} />
+          )
+        ) : section === "tools" ? (
+          id ? (
+            <ToolPage key={id} name={id} {...page} />
+          ) : (
+            <ToolsPage key="tools" {...page} />
+          )
+        ) : section === "model" ? (
+          <ModelPage api={api} />
         ) : section === "runtime" ? (
           <RuntimePage key="runtime" runtime={runtime} />
         ) : id ? (

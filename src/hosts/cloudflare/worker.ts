@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
-import { modelFromConfig, type ModelConfig } from "../../models/index.js";
+import { switchableModel, type ModelConfig } from "../../models/index.js";
 import type { ModelClient } from "../../models/types.js";
-import type { ChatConnection, Secrets, Tracer } from "../../ports.js";
+import { httpsOutbound, type ChatConnection, type Secrets, type Tracer } from "../../ports.js";
 import type { Channel, ChannelSession } from "../../runtime/channel.js";
 import type { Agent } from "../../runtime/define.js";
 import type { Job } from "../../runtime/jobs.js";
@@ -19,8 +19,9 @@ export interface CreateWorkerOptions {
   /** The chat platform the agent answers on. */
   channel: Channel;
   /**
-   * The model: a `ModelConfig` (any `MODEL_*` var overrides it; left out, the vars alone choose), or
-   * a function of the Worker's own secrets that builds a `ModelClient`.
+   * The model: a `ModelConfig` (any `MODEL_*` var overrides it; left out, the vars alone choose), which
+   * people can change in the admin UI, or a function of the Worker's own secrets that builds a
+   * `ModelClient`, which they cannot.
    */
   model?: ModelConfig | ((secrets: Secrets) => ModelClient);
   bindings?: CloudflareBindings;
@@ -30,6 +31,11 @@ export interface CreateWorkerOptions {
    * With it comes the admin UI under `/admin`, unless `ui` is `false`.
    */
   api?: false | { tokenSecret?: string; corsOrigins?: string[]; ui?: boolean };
+  /**
+   * The secret whose value encrypts the tokens of MCP servers added in the admin UI. Default `AGENT_ENCRYPTION_KEY`;
+   * without at least 32 characters in it, such a token cannot be saved. Changing it makes the saved ones unreadable.
+   */
+  encryptionKeySecret?: string;
   tracer?: Tracer;
   log?: (line: string) => void;
 }
@@ -60,7 +66,7 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
     const config = hostConfig(env, options.bindings);
     const runtime = createRuntime(agent, {
       model:
-        typeof options.model === "function" ? options.model(config.hostSecrets) : modelFromConfig(config.hostSecrets, options.model),
+        typeof options.model === "function" ? options.model(config.hostSecrets) : switchableModel(config.hostSecrets, options.model),
       chat: options.channel.chat({ agent, secrets: config.hostSecrets, log }),
       store: d1Store(config.db),
       queue: { enqueue: async (job) => void (await config.queue.send(job)) },
@@ -68,6 +74,8 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
       sql: pgSource(config.sources),
       services: bindingServices(config.services),
       secrets: config.secrets,
+      outbound: httpsOutbound((request) => fetch(request)),
+      encryptionKey: config.hostSecrets.get(options.encryptionKeySecret ?? "AGENT_ENCRYPTION_KEY"),
       host: {
         kind: "cloudflare",
         label: "Cloudflare Workers",

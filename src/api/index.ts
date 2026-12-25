@@ -10,6 +10,9 @@ export type {
   ScheduleUpdate,
   ScheduleView,
 } from "../runtime/schedule-service.js";
+export type { ToolInput, ToolkitError, ToolsView, ToolVersionView, ToolView, UnusedToolSettings } from "../runtime/tool-service.js";
+export type { McpChange, McpInput, McpPreview, McpServerView, McpToolState, McpToolView, McpView } from "../runtime/mcp-service.js";
+export type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../runtime/model-service.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
 export type { ConnectionState, HostComponent, HostRole, RuntimeView } from "../runtime/host.js";
 export type { TriggerRunView, TriggerView } from "../runtime/trigger-service.js";
@@ -37,6 +40,7 @@ const STATUS: Record<ScheduleErrorCode | "unauthorized" | "method_not_allowed" |
   not_found: 404,
   conflict: 409,
   off: 409,
+  check_failed: 422,
   unauthorized: 401,
   method_not_allowed: 405,
   bad_request: 400,
@@ -94,6 +98,9 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET|PUT /prompt`, `GET /prompt/history`: the system prompt and its saved versions
  * - `GET /triggers`, `GET /triggers/:key`, `POST /triggers/:key/pause|resume`, `GET /triggers/:key/runs`: message triggers
  * - `GET|PUT /triggers/:key/prompt`, `GET /triggers/:key/prompt/history`: the same as `/prompt` for a trigger's prompt
+ * - `GET /tools`, `PUT /tools/:name`, `GET /tools/:name/history`: the tools in code and the settings saved for them
+ * - `GET|PUT /mcp-servers`, `POST /mcp-servers/preview` (what a PUT would change), `POST /mcp-servers/check` (connects again)
+ * - `GET|PUT /model`, `GET /model/options`, `GET /model/history`: the model in use, the ones to choose from and its changes
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
  * the audit log (default "api").
@@ -162,6 +169,48 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
       if (action !== "runs") throw new ScheduleError("not_found", "no such route");
       only("GET");
       return json(200, { runs: await triggers.runs(id, runsLimit()) });
+    }
+    if (resource === "tools") {
+      if (id === undefined) {
+        only("GET");
+        return json(200, await runtime.toolSettings.list());
+      }
+      if (action === undefined) {
+        only("PUT");
+        return json(200, await runtime.toolSettings.update(id, await readJson(request), actor));
+      }
+      if (action === "history") {
+        only("GET");
+        return json(200, { versions: await runtime.toolSettings.history(id) });
+      }
+    }
+    if (resource === "mcp-servers" && action === undefined) {
+      if (id === undefined) {
+        only("GET", "PUT");
+        return json(200, method === "GET" ? await runtime.mcp.list() : await runtime.mcp.save(await readJson(request), actor));
+      }
+      if (id === "preview") {
+        only("POST");
+        return json(200, await runtime.mcp.preview(await readJson(request)));
+      }
+      if (id === "check") {
+        only("POST");
+        return json(200, await runtime.mcp.list({ fresh: true }));
+      }
+    }
+    if (resource === "model" && action === undefined) {
+      if (id === undefined) {
+        only("GET", "PUT");
+        return json(200, method === "GET" ? await runtime.model.get() : await runtime.model.update(await readJson(request), actor));
+      }
+      if (id === "options") {
+        only("GET");
+        return json(200, await runtime.model.options(new URL(request.url).searchParams.get("refresh") === "true"));
+      }
+      if (id === "history") {
+        only("GET");
+        return json(200, { versions: await runtime.model.history() });
+      }
     }
     if (resource !== "schedules") throw new ScheduleError("not_found", "no such route");
 

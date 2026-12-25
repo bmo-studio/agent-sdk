@@ -1,7 +1,8 @@
 import { createExecutionContext, createMessageBatch, createScheduledController, env, runInDurableObject, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { echoAgent } from "../../examples/echo/agent.js";
-import { hostConfig } from "../../src/hosts/cloudflare/index.js";
+import { discordChannel } from "../../src/channels/discord/index.js";
+import { createWorker, hostConfig } from "../../src/hosts/cloudflare/index.js";
 import { cloudflareComponents, hostStatus } from "../../src/hosts/cloudflare/host.js";
 import type { RuntimeView } from "../../src/runtime/host.js";
 import type { Job } from "../../src/runtime/jobs.js";
@@ -141,6 +142,24 @@ describe("the Cloudflare host", () => {
     expect((await SELF.fetch(`https://agent/api/v1/schedules/${id}/runs`, { headers: auth })).status).toBe(200);
     expect((await SELF.fetch(`https://agent/api/v1/schedules/${id}`, { method: "DELETE", headers: auth })).status).toBe(204);
     // D1 is shared by the tests in this file.
+    await env.DB.prepare("DELETE FROM agent_audit").run();
+  });
+
+  it("lets the admin API change the model on D1 when the host's config names one", async () => {
+    const vars = { ...env, MODEL_PROVIDER: "openai", MODEL_NAME: "gpt-6-luna", OPENAI_API_KEY: "sk-test" };
+    const configured = createWorker(echoAgent, { channel: discordChannel({ api: "https://discord.test/api/v10" }), log: () => {} });
+    const send = (method: string, body?: unknown) =>
+      configured.fetch(
+        new Request("https://agent/api/v1/model", { method, headers: { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}` }, ...(body ? { body: JSON.stringify(body) } : {}) }),
+        vars,
+        createExecutionContext(),
+      );
+    expect(await (await send("GET")).json()).toMatchObject({ model: "gpt-6-luna", editable: true, version: 0 });
+    expect((await send("PUT", { choice: { provider: "claude", model: "claude-sonnet-5-6" }, version: 0 })).status).toBe(422);
+    expect(await (await send("PUT", { choice: null, version: 0 })).json()).toMatchObject({ model: "gpt-6-luna", version: 1, isDefault: true });
+    expect((await send("PUT", { choice: null, version: 0 })).status).toBe(409);
+    const readOnly = await SELF.fetch("https://agent/api/v1/model", { headers: { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}` } });
+    expect(await readOnly.json()).toMatchObject({ model: "scripted", editable: false });
     await env.DB.prepare("DELETE FROM agent_audit").run();
   });
 

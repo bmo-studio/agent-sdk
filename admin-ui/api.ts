@@ -1,9 +1,13 @@
+import type { McpServerJson, McpServersJson } from "../src/runtime/mcp-config.js";
+import type { McpInput, McpPreview, McpServerView, McpView } from "../src/runtime/mcp-service.js";
+import type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../src/runtime/model-service.js";
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
 import type { AgentInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
 import type { ConnectionState, HostRole, RuntimeView } from "../src/runtime/host.js";
+import type { ToolInput, ToolsView, ToolVersionView, ToolView } from "../src/runtime/tool-service.js";
 import type { TriggerRunView, TriggerView } from "../src/runtime/trigger-service.js";
 
-export type { AgentInfo, ConnectionState, HostRole, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, TriggerRunView, TriggerView };
+export type { AgentInfo, ConnectionState, HostRole, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView, TriggerRunView, TriggerView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -19,6 +23,7 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly fields: Record<string, string> = {},
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -45,10 +50,10 @@ export function createApi(token: string, onUnauthorized: () => void) {
       throw new ApiError(0, "The agent could not be reached. Check your connection and try again.");
     }
     if (response.status === 204) return undefined as T;
-    const data = (await response.json().catch(() => ({}))) as { error?: { message?: string; fields?: Record<string, string> } };
+    const data = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string; fields?: Record<string, string> } };
     if (response.ok) return data as T;
     if (response.status === 401) onUnauthorized();
-    throw new ApiError(response.status, data.error?.message ?? `The agent answered HTTP ${response.status}.`, data.error?.fields);
+    throw new ApiError(response.status, data.error?.message ?? `The agent answered HTTP ${response.status}.`, data.error?.fields, data.error?.code);
   }
 
   const triggerAt = (key: string) => `/triggers/${encodeURIComponent(key)}`;
@@ -73,6 +78,17 @@ export function createApi(token: string, onUnauthorized: () => void) {
         save: (text: string | null, version: number) => call<PromptView>("PUT", path, { text, version }),
       };
     },
+    tools: () => call<ToolsView>("GET", "/tools"),
+    toolHistory: async (name: string) => (await call<{ versions: ToolVersionView[] }>("GET", `/tools/${encodeURIComponent(name)}/history`)).versions,
+    saveTool: (name: string, input: ToolInput) => call<ToolsView>("PUT", `/tools/${encodeURIComponent(name)}`, input),
+    mcp: () => call<McpView>("GET", "/mcp-servers"),
+    checkMcp: () => call<McpView>("POST", "/mcp-servers/check"),
+    previewMcp: (input: McpInput) => call<McpPreview>("POST", "/mcp-servers/preview", input),
+    saveMcp: (input: McpInput) => call<McpView>("PUT", "/mcp-servers", input),
+    model: () => call<ModelView>("GET", "/model"),
+    modelOptions: async () => (await call<ModelOptionsView>("GET", "/model/options")).providers,
+    modelHistory: async () => (await call<{ versions: ModelVersionView[] }>("GET", "/model/history")).versions,
+    saveModel: (choice: ModelInput["choice"], version: number) => call<ModelView>("PUT", "/model", { choice, version }),
     run: (id: string) => call<unknown>("POST", `${at(id)}/run`),
     triggers: async () => (await call<{ triggers: TriggerView[] }>("GET", "/triggers")).triggers,
     trigger: (key: string) => call<TriggerView>("GET", triggerAt(key)),

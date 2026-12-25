@@ -2,8 +2,8 @@ import { DiscordGateway } from "../channels/discord/gateway.js";
 import type { DiscordMessage, DiscordUser } from "../channels/discord/messages.js";
 import { DiscordChat, DiscordRest } from "../channels/discord/rest.js";
 import { DiscordRouter } from "../channels/discord/router.js";
-import type { ModelClient } from "../models/types.js";
-import { noopTracer, secretsFrom, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
+import type { ModelClient, SwitchableModel } from "../models/types.js";
+import { noopTracer, secretsFrom, type Outbound, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
 import type { Agent } from "../runtime/define.js";
 import type { Host } from "../runtime/host.js";
 import type { Job } from "../runtime/jobs.js";
@@ -13,12 +13,15 @@ import { FakeDiscord, FakeGatewayServer, nextSnowflake } from "./fake-discord.js
 
 export interface HarnessOptions {
   agent: Agent;
-  model: ModelClient;
+  model: ModelClient | SwitchableModel;
   /** The agent's SQLite store. Node tests can pass `nodeSqliteStore()` from `@bmo-studio/agent-sdk/testing`. */
   store: SqlStore;
   sql?: SqlSource;
   services?: Services;
   secrets?: Record<string, string>;
+  /** Reaches the MCP servers added through the admin API. */
+  outbound?: Outbound;
+  encryptionKey?: string;
   tracer?: Tracer;
   host?: Host;
   /** Start of the fake clock, in ms. */
@@ -114,6 +117,8 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     sql: options.sql ?? emptySql,
     services: options.services ?? emptyServices,
     secrets: secretsFrom(options.secrets ?? {}),
+    ...(options.outbound ? { outbound: options.outbound } : {}),
+    encryptionKey: options.encryptionKey,
     tracer: options.tracer ?? noopTracer,
     ...(options.host ? { host: options.host } : {}),
     log: (line) => log.push(`runtime: ${line}`),

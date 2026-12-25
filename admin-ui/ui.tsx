@@ -58,7 +58,7 @@ export function Confirm(props: { title: string; action: string; danger?: boolean
   };
   return (
     <Dialog title={props.title} onClose={props.onClose}>
-      <p>{props.children}</p>
+      <p class="ask">{props.children}</p>
       {error && <Problem>{error}</Problem>}
       <div class="buttons end">
         <button type="button" onClick={props.onClose}>
@@ -84,6 +84,7 @@ const ICONS = {
   check: "m5 12 4 4L19 6",
   chevron: "m9 6 6 6-6 6",
   layers: "m3 8 9-5 9 5-9 5zm0 4 9 5 9-5m-18 4 9 5 9-5",
+  model: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
   menu: "M4 6h16M4 12h16M4 18h16",
   plus: "M12 5v14M5 12h14",
   prompt: "M4 5h16M4 10h16M4 15h10M4 20h6",
@@ -103,11 +104,12 @@ export const Icon = ({ name, size = 17 }: { name: keyof typeof ICONS; size?: num
 /** The design's fonts only cover Latin-1. Text with other letters (Vietnamese) takes the system font whole, as mixing two within a word looks broken. */
 export const fontFor = (text: string) => (/[^\s\u0020-\u00ff\u2010-\u2026]/.test(text) ? "system" : undefined);
 
-export function Page(props: { title: string; /** The breadcrumb, when it is not the title. */ crumb?: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
+/** `crumb` is the breadcrumb, when it is not the title; `code` sets the title in the code font; `section` is the menu group a page without a parent sits in. */
+export function Page(props: { title: string; crumb?: string; code?: boolean; section?: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
   return (
     <main>
       <nav class="crumbs" aria-label="Breadcrumb">
-        {props.parent ? <a href={props.parent.href}>{props.parent.title}</a> : <span>Workspace</span>}
+        {props.parent ? <a href={props.parent.href}>{props.parent.title}</a> : <span>{props.section ?? "Workspace"}</span>}
         <Icon name="chevron" size={13} />
         <span class={fontFor(props.crumb ?? props.title)} aria-current="page">
           {props.crumb ?? props.title}
@@ -115,7 +117,7 @@ export function Page(props: { title: string; /** The breadcrumb, when it is not 
       </nav>
       <div class="title">
         <div>
-          <h1 class={fontFor(props.title)}>{props.title}</h1>
+          <h1 class={props.code ? "code" : fontFor(props.title)}>{props.title}</h1>
           {props.hint && <div class="lead">{props.hint}</div>}
         </div>
         {props.actions && <div class="buttons">{props.actions}</div>}
@@ -140,6 +142,36 @@ export const Panel = (props: { title: string; count?: number | undefined; hint?:
     {props.children}
   </section>
 );
+
+interface Property {
+  type?: string | string[];
+  description?: string;
+  enum?: unknown[];
+}
+
+/** A tool's inputs, as its JSON schema describes them. */
+export function Inputs({ schema }: { schema: Record<string, unknown> }) {
+  const properties = Object.entries((schema.properties ?? {}) as Record<string, Property>);
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  if (!properties.length) return <p class="empty">None.</p>;
+  return (
+    <dl class="inputs">
+      {properties.map(([name, { type, description, enum: options }]) => (
+        <div key={name}>
+          <dt class="code">
+            {name}{" "}
+            <span class="muted">
+              {options ? "choice" : type ? [type].flat().join(" or ") : "any"}
+              {required.has(name) && ", required"}
+            </span>
+          </dt>
+          {description && <dd class={`muted ${fontFor(description) ?? ""}`}>{description}</dd>}
+          {options && <dd class="muted code">{options.map(String).join(", ")}</dd>}
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 export const Enabled = ({ enabled }: { enabled: boolean }) => <span class={`badge ${enabled ? "on" : ""}`}>{enabled ? "On" : "Paused"}</span>;
 

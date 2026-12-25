@@ -7,7 +7,10 @@ export type {
   AuditRow,
   Confirmation,
   ConfirmationStatus,
+  McpConfigVersion,
+  McpSecret,
   NewSchedule,
+  ModelVersion,
   PromptVersion,
   Schedule,
   ScheduleChanges,
@@ -15,10 +18,13 @@ export type {
   ScheduleRunStatus,
   ScheduleSource,
   ScheduleTrigger,
+  ToolSettings,
+  ToolSettingsVersion,
   TriggerRun,
   TriggerRunStatus,
 } from "./store-sql/index.js";
 export { createAdminApi, MIN_TOKEN_LENGTH, type AdminApi, type AdminApiOptions } from "./api/index.js";
+export type { McpServerJson, McpServersJson } from "./runtime/mcp-config.js";
 export { createAdminUi, type AdminUi, type AdminUiOptions } from "./admin/index.js";
 export { sqlReadonly, type SqlReadonlyOptions } from "./toolkits/sql-readonly/index.js";
 export { ga4Report, type Ga4ReportOptions } from "./toolkits/ga4-report/index.js";
