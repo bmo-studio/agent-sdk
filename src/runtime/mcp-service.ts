@@ -163,10 +163,11 @@ function diff(before: McpConfig, after: McpConfig, secrets: Record<string, Recor
     if (old && JSON.stringify([...old.headers].sort()) !== JSON.stringify([...next.headers].sort())) lines.push("Headers changed");
     if (next.disabled !== (old?.disabled ?? false)) lines.push(next.disabled ? "Turned off" : "Turned on");
     for (const secret of Object.keys(own(secrets, name) ?? {})) lines.push(`New value for ${secret}`);
-    for (const [tool, { approval }] of next.tools) {
-      const was = old?.tools.get(tool)?.approval;
-      if (was === undefined) lines.push(`${tool} turned on, ${calls(approval)}`);
-      else if (was !== approval) lines.push(`${tool} now ${calls(approval)}`);
+    for (const [tool, { approval, fingerprint }] of next.tools) {
+      const was = old?.tools.get(tool);
+      if (!was) lines.push(`${tool} turned on, ${calls(approval)}`);
+      else if (was.approval !== approval) lines.push(`${tool} now ${calls(approval)}`);
+      if (was && fingerprint && was.fingerprint !== fingerprint) lines.push(`${tool} approved as the server describes it now`);
     }
     for (const [tool] of old?.tools ?? []) if (!next.tools.has(tool)) lines.push(`${tool} turned off`);
     if (lines.length) changes.push({ server: name, changes: lines });

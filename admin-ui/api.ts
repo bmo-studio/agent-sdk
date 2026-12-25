@@ -1,8 +1,10 @@
+import type { McpServerJson, McpServersJson } from "../src/runtime/mcp-config.js";
+import type { McpInput, McpPreview, McpServerView, McpView } from "../src/runtime/mcp-service.js";
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
 import type { AgentInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
 import type { ToolInput, ToolsView, ToolVersionView, ToolView } from "../src/runtime/tool-service.js";
 
-export type { AgentInfo, PromptVersionView, PromptView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView };
+export type { AgentInfo, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, PromptVersionView, PromptView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -67,6 +69,10 @@ export function createApi(token: string, onUnauthorized: () => void) {
     tools: () => call<ToolsView>("GET", "/tools"),
     toolHistory: async (name: string) => (await call<{ versions: ToolVersionView[] }>("GET", `/tools/${encodeURIComponent(name)}/history`)).versions,
     saveTool: (name: string, input: ToolInput) => call<ToolsView>("PUT", `/tools/${encodeURIComponent(name)}`, input),
+    mcp: () => call<McpView>("GET", "/mcp-servers"),
+    checkMcp: () => call<McpView>("POST", "/mcp-servers/check"),
+    previewMcp: (input: McpInput) => call<McpPreview>("POST", "/mcp-servers/preview", input),
+    saveMcp: (input: McpInput) => call<McpView>("PUT", "/mcp-servers", input),
     run: (id: string) => call<unknown>("POST", `${at(id)}/run`),
   };
 }

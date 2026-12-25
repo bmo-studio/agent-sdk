@@ -303,6 +303,24 @@ a {
 .panel-body {
   padding: 16px;
 }
+.panel-foot {
+  padding: 16px;
+  border-top: 1px solid var(--line);
+}
+.review {
+  display: grid;
+  gap: 16px;
+}
+.review p,
+.review ul {
+  margin: 4px 0 0;
+}
+.review > div > ul:not(.rows) {
+  padding-left: 20px;
+}
+.review .rows li {
+  padding: 12px 0;
+}
 form.panel-body > details .hint {
   margin-top: 8px;
 }
@@ -460,6 +478,9 @@ input[type="checkbox"] {
   margin: 0;
   border-radius: 6px;
   appearance: none;
+}
+input[type="checkbox"]:disabled {
+  opacity: 0.4;
 }
 input[type="checkbox"]:checked {
   border-color: var(--accent);

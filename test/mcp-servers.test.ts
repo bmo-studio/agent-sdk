@@ -289,6 +289,7 @@ describe("a server that changes or fails", () => {
 
     await saveReviewed(open({ tools: { search: "auto", read_page: "confirm" } }), 2, { reviewed: { docs: { search: tool.fingerprint } } });
     expect(await names()).toEqual(["docs_search", "docs_read_page"]);
+    expect((await h.audit()).filter((row) => row.kind === "mcp_change").at(-1)!.data).toMatchObject({ changes: [{ server: "docs", changes: ["search approved as the server describes it now"] }] });
   });
 
   it("does not turn a tool on when it changed again after the person read it", async () => {

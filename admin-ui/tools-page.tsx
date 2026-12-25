@@ -4,6 +4,8 @@ import { formatTime } from "./format.js";
 import { Confirm, fontFor, Icon, Inputs, messageOf, Page, Panel, Problem, useLoad, type Loaded } from "./ui.js";
 
 export const toolLink = (name: string) => `#/tools/${encodeURIComponent(name)}`;
+/** A server in code may have the name of one added in the UI, so its page has an id of its own. */
+export const codeServerLink = (name: string) => `#/mcp/${encodeURIComponent(`code:${name}`)}`;
 export const calledText = (approval: ToolView["approval"]) => (approval === "confirm" ? "Asks first" : "Runs at once");
 const isChanged = (tool: ToolView) => tool.saved.enabled !== null || tool.saved.approval !== null || tool.saved.description !== null;
 
@@ -55,7 +57,9 @@ export function ToolsPage({ api, notify }: Props) {
   const [removing, setRemoving] = useState<string>();
   const data = tools.data;
   const term = search.trim().toLowerCase();
-  const shown = data?.tools.filter((t) => t.name.toLowerCase().includes(term) || t.description.toLowerCase().includes(term)) ?? [];
+  // The tools of MCP servers are listed with their server.
+  const internal = data?.tools.filter((t) => t.mcpServer === null) ?? [];
+  const shown = internal.filter((t) => t.name.toLowerCase().includes(term) || t.description.toLowerCase().includes(term));
   const unused = data?.unused.find((u) => u.name === removing);
   return (
     <Page
@@ -73,7 +77,7 @@ export function ToolsPage({ api, notify }: Props) {
       {data && <ToolkitErrors errors={data.errors} />}
       <Panel title="Internal tools" count={data && shown.length}>
         {!data && !tools.error && <p class="empty">Loading tools…</p>}
-        {data && shown.length === 0 && <p class="empty">{data.tools.length ? "No tool matches." : "This agent has no tools."}</p>}
+        {data && shown.length === 0 && <p class="empty">{internal.length ? "No tool matches." : "This agent has no tools."}</p>}
         {shown.length > 0 && (
           <table>
             <thead>
@@ -226,8 +230,8 @@ export function ToolPage({ api, notify, name }: Props & { name: string }) {
     return () => removeEventListener("beforeunload", warn);
   }, [Boolean(draft)]);
 
-  const parent = { title: "Tools", href: "#/tools" };
   const t = tools.data?.tools.find((tool) => tool.name === name);
+  const parent = t?.mcpServer ? { title: t.mcpServer, href: codeServerLink(t.mcpServer) } : { title: "Tools", href: "#/tools" };
   if (!t) {
     return (
       <Page title={name} code parent={parent}>

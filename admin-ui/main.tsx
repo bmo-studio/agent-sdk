@@ -2,6 +2,7 @@ import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
+import { McpPage, McpServerPage } from "./mcp-page.js";
 import { PromptPage, type PromptDraft } from "./prompt-page.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
 import { missingFor, ToolPage, ToolsPage } from "./tools-page.js";
@@ -11,7 +12,7 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-type RoutePage = "prompt" | "schedules" | "tools";
+type RoutePage = "mcp" | "prompt" | "schedules" | "tools";
 
 function useRoute(): { page: RoutePage; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
@@ -21,7 +22,7 @@ function useRoute(): { page: RoutePage; id?: string | undefined } {
     return () => removeEventListener("hashchange", update);
   }, []);
   if (hash === "#/prompt") return { page: "prompt" };
-  const [, page = "schedules", id] = /^#\/(schedules|tools)(?:\/(.+))?$/.exec(hash) ?? [];
+  const [, page = "schedules", id] = /^#\/(mcp|schedules|tools)(?:\/(.+))?$/.exec(hash) ?? [];
   try {
     return { page: page as RoutePage, id: id && decodeURIComponent(id) };
   } catch {
@@ -465,7 +466,10 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   );
 }
 
-const CAPABILITIES: { page: RoutePage; title: string }[] = [{ page: "tools", title: "Tools" }];
+const CAPABILITIES: { page: RoutePage; title: string }[] = [
+  { page: "tools", title: "Tools" },
+  { page: "mcp", title: "MCP servers" },
+];
 
 /** Opens by itself when one of its pages is shown; otherwise it stays as the person left it. */
 function CapabilitiesMenu({ route }: { route: RoutePage }) {
@@ -553,6 +557,12 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
       {page ? (
         route === "prompt" ? (
           <PromptPage api={api} draft={draft} setDraft={setDraft} notify={page.notify} />
+        ) : route === "mcp" ? (
+          id ? (
+            <McpServerPage key={id} id={id} {...page} />
+          ) : (
+            <McpPage {...page} />
+          )
         ) : route === "tools" ? (
           id ? (
             <ToolPage key={id} name={id} {...page} />
