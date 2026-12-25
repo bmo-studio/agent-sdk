@@ -93,9 +93,9 @@ export interface AgentInfo {
   retentionDays: number;
 }
 
-export type ScheduleErrorCode = "invalid" | "not_found" | "conflict" | "off" | "check_failed";
+export type ScheduleErrorCode = "invalid" | "not_found" | "conflict" | "off" | "check_failed" | "limit";
 
-/** A refusal the API maps to a status: invalid 422, not_found 404, conflict and off 409. */
+/** A refusal the API maps to a status: invalid 422, not_found 404, conflict and off 409, limit 429. */
 export class ScheduleError extends Error {
   constructor(
     readonly code: ScheduleErrorCode,

@@ -1,3 +1,4 @@
+import type { EvalService } from "../evals/service.js";
 import type { PromptService } from "../runtime/prompt-service.js";
 import type { Runtime } from "../runtime/runtime.js";
 import { ScheduleError, type ScheduleErrorCode } from "../runtime/schedule-service.js";
@@ -13,6 +14,9 @@ export type {
 export type { ToolInput, ToolkitError, ToolsView, ToolVersionView, ToolView, UnusedToolSettings } from "../runtime/tool-service.js";
 export type { McpChange, McpInput, McpPreview, McpServerView, McpToolState, McpToolView, McpView } from "../runtime/mcp-service.js";
 export type { ModelInput, ModelOptionsView, ModelVersionView, ModelView, ProviderKeyInput, ProviderView } from "../runtime/model-service.js";
+export type { EvalCaseInfo, EvalModelOption, EvalSnapshot, EvalStartInput } from "../evals/runner.js";
+export type { EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalService, EvalTryView } from "../evals/service.js";
+export type { EvalCheckResult, EvalRunStatus, EvalToolCall, EvalTryCounts, EvalTryStatus } from "../store-sql/index.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
 export type { ConnectionState, HostComponent, HostRole, RuntimeView } from "../runtime/host.js";
 export type { TriggerRunView, TriggerView } from "../runtime/trigger-service.js";
@@ -24,6 +28,8 @@ export interface AdminApiOptions {
   basePath?: string;
   /** Browser origins allowed to call the API (CORS). Default none. */
   corsOrigins?: string[];
+  /** Serves `/evals`; without it those routes answer 404. */
+  evals?: EvalService;
   log?: (line: string) => void;
 }
 
@@ -41,6 +47,7 @@ const STATUS: Record<ScheduleErrorCode | "unauthorized" | "method_not_allowed" |
   conflict: 409,
   off: 409,
   check_failed: 422,
+  limit: 429,
   unauthorized: 401,
   method_not_allowed: 405,
   bad_request: 400,
@@ -102,6 +109,7 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET|PUT /mcp-servers`, `POST /mcp-servers/preview` (what a PUT would change), `POST /mcp-servers/check` (connects again)
  * - `GET|PUT /model`, `GET /model/options`, `GET /model/history`: the model in use, the ones to choose from and its changes
  * - `PUT|DELETE /model/keys/:provider`: save, replace or remove a provider's API key, which is never returned
+ * - `GET /evals` (what can be run), `GET|POST /evals/runs`, `GET /evals/runs/:id`: runs of the agent's evals and their results
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
  * the audit log (default "api").
@@ -216,6 +224,23 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
     if (resource === "model" && id === "keys" && action !== undefined) {
       only("PUT", "DELETE");
       return json(200, method === "PUT" ? await runtime.model.saveKey(action, await readJson(request), actor) : await runtime.model.removeKey(action, actor));
+    }
+    if (resource === "evals" && options.evals) {
+      const { evals } = options;
+      if (id === undefined) {
+        only("GET");
+        return json(200, await evals.options());
+      }
+      if (id === "runs" && action === undefined) {
+        only("GET", "POST");
+        if (method === "POST") return json(202, await evals.start(await readJson(request), actor));
+        const limit = Number(new URL(request.url).searchParams.get("limit") ?? 50);
+        return json(200, { runs: await evals.runs(Number.isFinite(limit) ? limit : 50) });
+      }
+      if (id === "runs" && action !== undefined) {
+        only("GET");
+        return json(200, await evals.run(action));
+      }
     }
     if (resource !== "schedules") throw new ScheduleError("not_found", "no such route");
 

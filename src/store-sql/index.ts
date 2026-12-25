@@ -18,6 +18,7 @@ export type AuditKind =
   | "mcp_change"
   | "model_change"
   | "provider_key_change"
+  | "eval_run"
   | "error";
 
 export interface AuditRow {
@@ -178,6 +179,66 @@ export interface ModelVersion {
   createdBy: string;
 }
 
+export type EvalTryStatus = "queued" | "running" | "pass" | "fail" | "error" | "interrupted";
+export type EvalRunStatus = "running" | "passed" | "failed" | "error";
+
+export interface EvalCheckResult {
+  name: string;
+  mustPass: boolean;
+  /** `null` when there was no answer to check. */
+  passed: boolean | null;
+  reason: string | null;
+}
+
+export interface EvalToolCall {
+  tool: string;
+  input: unknown;
+  /** What the tool failed with. */
+  error: string | null;
+  /** It was only previewed: nobody clicks Confirm in an eval, so it did not run. */
+  waitsForConfirm: boolean;
+}
+
+/** One try of one case. */
+export interface EvalResultRow {
+  /** Its place in the run, from 0. */
+  position: number;
+  caseName: string;
+  /** Counts up from 1 for each case. */
+  tryNumber: number;
+  status: EvalTryStatus;
+  checks: EvalCheckResult[];
+  answer: string | null;
+  toolCalls: EvalToolCall[];
+  startedAt: number | null;
+  durationMs: number | null;
+  modelCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  error: string | null;
+}
+
+export interface EvalRunRow {
+  id: string;
+  status: EvalRunStatus;
+  startedBy: string;
+  provider: string | null;
+  model: string;
+  effort: string | null;
+  /** Cases whose every try passed, of `total` cases. */
+  passed: number;
+  total: number;
+  mustPassFailed: boolean;
+  startedAt: number;
+  finishedAt: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  error: string | null;
+}
+
+/** How many of a run's tries have each status. */
+export type EvalTryCounts = Record<EvalTryStatus, number>;
+
 const applied = new WeakSet<SqlStore>();
 
 /** Applies the schema once per store object. Every statement is idempotent, so concurrent isolates are safe. */
@@ -267,6 +328,46 @@ function toToolSettings(row: Row): ToolSettingsVersion {
     createdBy: str(row.created_by),
   };
 }
+
+function toEvalRun(row: Row): EvalRunRow {
+  return {
+    id: str(row.id),
+    status: str(row.status) as EvalRunStatus,
+    startedBy: str(row.started_by),
+    provider: row.provider == null ? null : str(row.provider),
+    model: str(row.model),
+    effort: row.effort == null ? null : str(row.effort),
+    passed: num(row.passed),
+    total: num(row.total),
+    mustPassFailed: num(row.must_pass_failed) === 1,
+    startedAt: num(row.started_at),
+    finishedAt: row.finished_at == null ? null : num(row.finished_at),
+    inputTokens: num(row.input_tokens),
+    outputTokens: num(row.output_tokens),
+    error: row.error == null ? null : str(row.error),
+  };
+}
+
+function toEvalResult(row: Row): EvalResultRow {
+  return {
+    position: num(row.position),
+    caseName: str(row.case_name),
+    tryNumber: num(row.try_number),
+    status: str(row.status) as EvalTryStatus,
+    checks: JSON.parse(str(row.checks)) as EvalCheckResult[],
+    answer: row.answer == null ? null : str(row.answer),
+    toolCalls: JSON.parse(str(row.tool_calls)) as EvalToolCall[],
+    startedAt: row.started_at == null ? null : num(row.started_at),
+    durationMs: row.duration_ms == null ? null : num(row.duration_ms),
+    modelCalls: num(row.model_calls),
+    inputTokens: num(row.input_tokens),
+    outputTokens: num(row.output_tokens),
+    error: row.error == null ? null : str(row.error),
+  };
+}
+
+const EVAL_RUN_COLUMNS =
+  "id, status, started_by, provider, model, effort, passed, total, must_pass_failed, started_at, finished_at, input_tokens, output_tokens, error";
 
 const CONFIRMATION_SELECT = `SELECT c.*, h.home_channel_id
   FROM agent_confirmations c LEFT JOIN agent_confirmation_homes h ON h.agent = c.agent AND h.id = c.id`;
@@ -517,6 +618,7 @@ export class AgentStore {
     }));
   }
 
+  /** Eval runs and results are not purged: they are kept to compare models and prompts over time. */
   async purge(before: number): Promise<number> {
     const audit = await this.sql.run("DELETE FROM agent_audit WHERE agent = ? AND at < ?", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_jobs WHERE agent = ? AND created_at < ?", [this.agent, before]);
@@ -777,5 +879,104 @@ export class AgentStore {
       limit,
     ]);
     return rows.map(toRun);
+  }
+
+  /** Saves a run and its queued tries. Safe to repeat: rows that exist stay as they are. */
+  async createEvalRun(
+    run: Pick<EvalRunRow, "id" | "startedBy" | "provider" | "model" | "effort" | "total" | "startedAt">,
+    snapshot: unknown,
+    tries: Pick<EvalResultRow, "caseName" | "tryNumber">[],
+  ): Promise<void> {
+    await this.sql.run(
+      `INSERT OR IGNORE INTO agent_eval_runs (agent, id, status, started_by, provider, model, effort, total, started_at, snapshot)
+       VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)`,
+      [this.agent, run.id, run.startedBy, run.provider, run.model, run.effort, run.total, run.startedAt, JSON.stringify(snapshot)],
+    );
+    for (const [position, { caseName, tryNumber }] of tries.entries()) {
+      await this.sql.run("INSERT OR IGNORE INTO agent_eval_results (agent, run_id, position, case_name, try_number, status) VALUES (?, ?, ?, ?, ?, 'queued')", [
+        this.agent,
+        run.id,
+        position,
+        caseName,
+        tryNumber,
+      ]);
+    }
+  }
+
+  async startEvalTry(runId: string, position: number, at: number): Promise<void> {
+    await this.sql.run("UPDATE agent_eval_results SET status = 'running', started_at = ? WHERE agent = ? AND run_id = ? AND position = ?", [at, this.agent, runId, position]);
+  }
+
+  async saveEvalResult(runId: string, result: Omit<EvalResultRow, "caseName" | "tryNumber">): Promise<void> {
+    await this.sql.run(
+      `UPDATE agent_eval_results SET status = ?, checks = ?, answer = ?, tool_calls = ?, started_at = ?, duration_ms = ?, model_calls = ?,
+         input_tokens = ?, output_tokens = ?, error = ? WHERE agent = ? AND run_id = ? AND position = ?`,
+      [
+        result.status,
+        JSON.stringify(result.checks),
+        result.answer,
+        JSON.stringify(result.toolCalls),
+        result.startedAt,
+        result.durationMs,
+        result.modelCalls,
+        result.inputTokens,
+        result.outputTokens,
+        result.error,
+        this.agent,
+        runId,
+        result.position,
+      ],
+    );
+  }
+
+  async updateEvalRun(id: string, run: Pick<EvalRunRow, "status" | "passed" | "mustPassFailed" | "finishedAt" | "inputTokens" | "outputTokens" | "error">): Promise<void> {
+    await this.sql.run(
+      `UPDATE agent_eval_runs SET status = ?, passed = ?, must_pass_failed = ?, finished_at = ?, input_tokens = ?, output_tokens = ?, error = ?
+       WHERE agent = ? AND id = ?`,
+      [run.status, run.passed, run.mustPassFailed ? 1 : 0, run.finishedAt, run.inputTokens, run.outputTokens, run.error, this.agent, id],
+    );
+  }
+
+  /** Newest first. */
+  async evalRuns(limit: number): Promise<EvalRunRow[]> {
+    const rows = await this.sql.all(`SELECT ${EVAL_RUN_COLUMNS} FROM agent_eval_runs WHERE agent = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`, [this.agent, limit]);
+    return rows.map(toEvalRun);
+  }
+
+  async runningEvalRuns(): Promise<EvalRunRow[]> {
+    const rows = await this.sql.all(`SELECT ${EVAL_RUN_COLUMNS} FROM agent_eval_runs WHERE agent = ? AND status = 'running'`, [this.agent]);
+    return rows.map(toEvalRun);
+  }
+
+  async evalRun(id: string): Promise<{ run: EvalRunRow; snapshot: unknown } | undefined> {
+    const [row] = await this.sql.all(`SELECT ${EVAL_RUN_COLUMNS}, snapshot FROM agent_eval_runs WHERE agent = ? AND id = ?`, [this.agent, id]);
+    return row && { run: toEvalRun(row), snapshot: JSON.parse(str(row.snapshot)) as unknown };
+  }
+
+  /** In the order they run. */
+  async evalResults(runId: string): Promise<EvalResultRow[]> {
+    const rows = await this.sql.all("SELECT * FROM agent_eval_results WHERE agent = ? AND run_id = ? ORDER BY position", [this.agent, runId]);
+    return rows.map(toEvalResult);
+  }
+
+  /** The tries of the newest `limit` runs, counted by status. */
+  async evalTryCounts(limit: number): Promise<Map<string, EvalTryCounts>> {
+    const rows = await this.sql.all(
+      `SELECT run_id, status, COUNT(*) AS n FROM agent_eval_results
+       WHERE agent = ? AND run_id IN (SELECT id FROM agent_eval_runs WHERE agent = ? ORDER BY started_at DESC, rowid DESC LIMIT ?) GROUP BY run_id, status`,
+      [this.agent, this.agent, limit],
+    );
+    const counts = new Map<string, EvalTryCounts>();
+    for (const row of rows) {
+      const id = str(row.run_id);
+      if (!counts.has(id)) counts.set(id, { queued: 0, running: 0, pass: 0, fail: 0, error: 0, interrupted: 0 });
+      counts.get(id)![str(row.status) as EvalTryStatus] = num(row.n);
+    }
+    return counts;
+  }
+
+  async evalRunsSince(since: number): Promise<number> {
+    const [row] = await this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM agent_eval_runs WHERE agent = ? AND started_at > ?", [this.agent, since]);
+    return num(row?.n ?? 0);
   }
 }

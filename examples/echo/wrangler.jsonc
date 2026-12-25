@@ -28,6 +28,9 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway"] }],
 
+  // With createWorker's `evals`, also: { "name": "EVALS", "class_name": "Evals" } above,
+  // { "tag": "v2", "new_sqlite_classes": ["Evals"] } in migrations, and a test database for each source (README, "Evals").
+
   // Every minute: keep the gateway connected, start due schedules, expire confirmations, purge old audit rows.
   "triggers": { "crons": ["* * * * *"] },
 
