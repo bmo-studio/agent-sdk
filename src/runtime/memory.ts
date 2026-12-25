@@ -180,13 +180,15 @@ export function createMemoryService({ agent, store, clock, audit }: MemoryServic
         description: "Saves one short note to your memory, for later conversations. It runs at once.",
         input: z.object({
           text: noteText.describe(`The fact to keep, at most ${MAX_NOTE} characters, without emails or phone numbers.`),
-          replaces: z.string().min(1).max(64).optional().describe("The id of the outdated note this one replaces."),
+          replaces: z.string().min(1).max(64).optional().describe('The id of the outdated note this one replaces; leave it out, or "none", to add a note.'),
         }),
         approval: "auto",
         async run(ctx, { text, replaces }) {
           await requireOn();
           const saved = { text, savedAt: clock.now(), link: link ?? null, excerpt: excerptOf(messages) };
-          if (replaces === undefined) {
+          // OpenAI models fill in optional fields ("none", "new"), so an id no note has means a new note.
+          const old = replaces === undefined ? undefined : await store.note(replaces);
+          if (!old) {
             const same = (await store.notes()).find((note) => note.text === text);
             if (same) return { alreadySaved: same.text };
             const id = randomId();
@@ -196,14 +198,12 @@ export function createMemoryService({ agent, store, clock, audit }: MemoryServic
             await changed("saved", ctx.asker.id, ctx.channelId, id, { text });
             return { saved: id };
           }
-          const old = await store.note(replaces);
-          if (!old) throw new Error(`there is no note ${replaces}`);
           if (!replaceable(old)) throw new Error("people wrote or edited that note, so you cannot replace it");
-          if (!(await store.replaceNote(replaces, old.version, saved, MAX_MEMORY))) {
-            throw new Error((await store.note(replaces))?.version === old.version ? `${full}. Make the new note shorter` : "that note just changed; look at it again in a later conversation");
+          if (!(await store.replaceNote(old.id, old.version, saved, MAX_MEMORY))) {
+            throw new Error((await store.note(old.id))?.version === old.version ? `${full}. Make the new note shorter` : "that note just changed; look at it again in a later conversation");
           }
-          await changed("replaced", ctx.asker.id, ctx.channelId, replaces, { text, previous: old.text });
-          return { replaced: replaces };
+          await changed("replaced", ctx.asker.id, ctx.channelId, old.id, { text, previous: old.text });
+          return { replaced: old.id };
         },
       }),
   };

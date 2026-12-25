@@ -81,15 +81,19 @@ describe("remember", () => {
     expect((await changes()).at(-1)!.data).toEqual({ note: old!.id, change: "replaced", text: "Active means 30 days.", previous: "Active means 7 days." });
   });
 
-  it("cannot replace a note a person wrote or edited, or one that is not there", async () => {
+  it("cannot replace a note a person wrote or edited", async () => {
     await add("Weeks start on Monday.");
     await remember({ text: "Mine." });
     const [person, mine] = await notes();
     await call("PATCH", `/memory/${mine!.id}`, { text: "Mine, corrected.", version: 1 });
     for (const id of [person!.id, mine!.id]) expect(await remember({ text: "x", replaces: id })).toContain("cannot replace");
-    expect(await remember({ text: "x", replaces: "nope" })).toContain("there is no note");
     expect((await notes()).map((note) => note.text)).toEqual(["Weeks start on Monday.", "Mine, corrected."]);
     expect(block((await ask()).system).map((note) => note.id)).toEqual([undefined, undefined]);
+  });
+
+  it("adds a note when the one to replace does not exist, as OpenAI models fill in optional fields", async () => {
+    for (const [index, replaces] of ["none", "new"].entries()) expect(await remember({ text: `Fact ${index}.`, replaces })).toContain("saved");
+    expect((await notes()).map((note) => note.text).sort()).toEqual(["Fact 0.", "Fact 1."]);
   });
 
   it("refuses a long note and one with an email or a phone number, and saves the same note once", async () => {
