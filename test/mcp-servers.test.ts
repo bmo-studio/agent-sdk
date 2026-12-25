@@ -85,6 +85,15 @@ beforeEach(async () => {
 });
 
 describe("adding an MCP server", () => {
+  it("does not reach a trigger, whose tools are only those its code lists", async () => {
+    const channel = echoAgent.access.channels[0]!;
+    await setup({ agent: defineAgent({ ...agent, triggers: [{ key: "chat", name: "Chat", on: "message", channels: [channel], prompt: "Echo.", tools: ["echo"] }] }) });
+    await saveReviewed(open({ tools: { search: "auto" } }), 0);
+    expect((await h.runtime.tools()).map((t) => t.name)).toContain("docs_search");
+    expect(await names()).toEqual([]);
+    expect(model.requests.at(-1)!.tools.map((t) => t.name)).toEqual(["echo"]);
+  });
+
   it("starts with every tool off, and uses those a person turns on, under the server's name", async () => {
     remote.server.authorization = `Bearer ${TOKEN}`;
     const added = await saveReviewed(docs(), 0, { secrets });

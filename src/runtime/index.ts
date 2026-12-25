@@ -12,4 +12,5 @@ export * from "./runtime.js";
 export * from "./schedules.js";
 export * from "./text.js";
 export * from "./tool-service.js";
+export * from "./trigger-service.js";
 export * from "./truncate.js";

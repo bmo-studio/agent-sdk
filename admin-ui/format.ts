@@ -1,5 +1,5 @@
 import cronstrue from "cronstrue";
-import type { ScheduleRunView, ScheduleView } from "./api.js";
+import type { ScheduleRunView, ScheduleView, TriggerRunView } from "./api.js";
 
 export function cronText(cron: string): string | undefined {
   try {
@@ -29,7 +29,7 @@ export function formatTime(iso: string | null, timeZone?: string | null): string
   }).format(new Date(iso));
 }
 
-export function formatDuration(run: ScheduleRunView): string {
+export function formatDuration(run: Pick<ScheduleRunView, "startedAt" | "finishedAt">): string {
   if (!run.finishedAt) return "—";
   const seconds = Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000));
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
@@ -41,8 +41,9 @@ export const EFFORTS: Record<string, string> = { none: "None", minimal: "Minimal
 
 export const effortText = (effort: string | null): string => (effort === null ? "Model default" : (EFFORTS[effort] ?? effort));
 
-export const STATUSES: Record<ScheduleRunView["status"], string> = {
+export const STATUSES: Record<ScheduleRunView["status"] | TriggerRunView["status"], string> = {
   running: "Running",
+  answered: "Answered",
   posted: "Posted",
   quiet: "Nothing to report",
   refused: "Refused",

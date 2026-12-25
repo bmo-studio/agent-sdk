@@ -1,16 +1,21 @@
 import { useEffect, useState } from "preact/hooks";
 import { ApiError, type Api, type PromptVersionView } from "./api.js";
 import { formatTime } from "./format.js";
-import { Confirm, messageOf, Page, Panel, Problem, useLoad } from "./ui.js";
+import { Confirm, Dialog, messageOf, Panel, Problem, useLoad } from "./ui.js";
 
-/** An unsaved edit. The page's parent holds it, so it survives a look at the schedules. */
+/** An unsaved edit. The app holds it, so it survives a look at other pages. */
 export interface PromptDraft {
   text: string;
   version: number;
 }
 
 interface Props {
-  api: Api;
+  prompt: ReturnType<Api["prompt"]>;
+  title: string;
+  /** Says when the agent reads this text. */
+  hint: string;
+  /** When a change takes effect, such as "from the next message". */
+  applies: string;
   draft: PromptDraft | undefined;
   setDraft: (draft: PromptDraft | undefined) => void;
   notify: (text: string) => void;
@@ -58,12 +63,13 @@ const History = (props: { versions: PromptVersionView[]; current: number; defaul
   </table>
 );
 
-export function PromptPage({ api, draft, setDraft, notify }: Props) {
-  const prompt = useLoad(api.prompt, "prompt");
-  const history = useLoad(api.promptHistory, "history");
+/** Edits a prompt and shows its saved versions: the agent's own, or a trigger's. */
+export function PromptPanel({ prompt: api, title, hint, applies, draft, setDraft, notify }: Props) {
+  const prompt = useLoad(api.get, "prompt");
+  const history = useLoad(api.history, "history");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [resetting, setResetting] = useState(false);
+  const [open, setOpen] = useState<"versions" | "default">();
 
   useEffect(() => {
     if (!draft) return;
@@ -73,7 +79,7 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
   }, [Boolean(draft)]);
 
   const p = prompt.data;
-  if (!p) return <Page title="Prompt">{prompt.error ? <Problem>{prompt.error}</Problem> : <p class="muted">Loading the prompt…</p>}</Page>;
+  if (!p) return <Panel title={title}>{prompt.error ? <Problem>{prompt.error}</Problem> : <p class="empty">Loading…</p>}</Panel>;
 
   const text = draft?.text ?? p.text;
   const edit = (next: string) => {
@@ -85,16 +91,16 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
     setBusy(true);
     setError(undefined);
     try {
-      await api.savePrompt(text, draft?.version ?? p.version);
+      await api.save(text, draft?.version ?? p.version);
       await reload();
       setDraft(undefined);
-      notify("Saved. The agent uses it from the next question.");
+      notify(`Saved. The agent uses it ${applies}.`);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        const latest = await api.prompt().catch(() => undefined);
+        const latest = await api.get().catch(() => undefined);
         await reload();
         if (latest) setDraft({ text, version: latest.version });
-        setError("Someone saved another version while you were editing. Your text is still here. Compare it with the version in use below, then save again to replace that one.");
+        setError("Someone saved another version while you were editing. Your text is still here. Compare it with the version in use under Versions, then save again to replace that one.");
       } else {
         setError((e instanceof ApiError && e.fields.text) || messageOf(e));
       }
@@ -103,16 +109,32 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
   };
 
   return (
-    <Page
-      title="Prompt"
-      hint={p.isDefault ? "The default from the agent's code is in use." : `Version ${p.version} is in use, saved ${formatTime(p.updatedAt)} by ${p.updatedBy}.`}
-      actions={p.editable && !p.isDefault && <button onClick={() => setResetting(true)}>Use the default</button>}
+    <Panel
+      title={title}
+      hint={
+        <>
+          {hint}{" "}
+          {!p.editable
+            ? "It is fixed in the agent's code. Change it there."
+            : p.isDefault
+              ? "The default from the agent's code is in use."
+              : `Version ${p.version} is in use, saved ${formatTime(p.updatedAt)} by ${p.updatedBy}.`}
+        </>
+      }
+      actions={
+        p.editable && (
+          <>
+            {!p.isDefault && <button onClick={() => setOpen("default")}>Use the default</button>}
+            <button onClick={() => setOpen("versions")}>Versions</button>
+          </>
+        )
+      }
     >
-      {prompt.error && <Problem>{prompt.error}</Problem>}
-      <Panel title="System prompt" hint={p.editable ? "What the agent is told before every question and scheduled run." : "This prompt is fixed in the agent's code. Change it there."}>
+      <div class="panel-body">
+        {prompt.error && <Problem>{prompt.error}</Problem>}
         {p.editable ? (
           <form
-            class="panel-body"
+            class="editor"
             noValidate
             onSubmit={(event) => {
               event.preventDefault();
@@ -122,8 +144,8 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
             <textarea
               id="prompt"
               class="code"
-              aria-label="System prompt"
-              rows={24}
+              aria-label={title}
+              rows={18}
               value={text}
               aria-invalid={Boolean(error)}
               aria-describedby="prompt-hint"
@@ -151,15 +173,13 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
             </div>
           </form>
         ) : (
-          <div class="panel-body">
-            <p class="prompt">{p.text}</p>
-          </div>
+          <p class="prompt">{p.text}</p>
         )}
-      </Panel>
-      {p.editable && (
-        <Panel title="Versions" count={history.data?.length}>
+      </div>
+      {open === "versions" && (
+        <Dialog title={`${title}: versions`} onClose={() => setOpen(undefined)}>
           {history.error && <Problem>{history.error}</Problem>}
-          {history.data?.length === 0 && <p class="empty">The prompt has not been changed yet.</p>}
+          {history.data?.length === 0 && <p class="muted">It has not been changed yet.</p>}
           {Boolean(history.data?.length) && (
             <History
               versions={history.data!}
@@ -167,27 +187,33 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
               defaultText={p.defaultText}
               onRestore={(old) => {
                 edit(old);
+                setOpen(undefined);
                 document.getElementById("prompt")?.focus();
               }}
             />
           )}
-        </Panel>
+          <div class="buttons end">
+            <button type="button" onClick={() => setOpen(undefined)}>
+              Close
+            </button>
+          </div>
+        </Dialog>
       )}
-      {resetting && (
+      {open === "default" && (
         <Confirm
-          title="Use the default prompt"
+          title="Use the default"
           action="Use the default"
-          onClose={() => setResetting(false)}
+          onClose={() => setOpen(undefined)}
           onConfirm={async () => {
-            await api.savePrompt(null, p.version);
+            await api.save(null, p.version);
             setDraft(undefined);
             await reload();
-            notify("The default is in use from the next question.");
+            notify(`The default is in use ${applies}.`);
           }}
         >
-          The agent goes back to the prompt in its code, and follows later changes to it. Your version stays in the list below{draft ? ", but your unsaved changes are lost" : ""}.
+          The agent goes back to the text in its code, and follows later changes to it. Your version stays under Versions{draft ? ", but your unsaved changes are lost" : ""}.
         </Confirm>
       )}
-    </Page>
+    </Panel>
   );
 }

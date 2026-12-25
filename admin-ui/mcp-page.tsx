@@ -184,7 +184,7 @@ function AddedTools(props: { view: McpView; server: Server; onReview: (edit: Mcp
     });
   };
   return (
-    <Panel title="Tools" count={server.tools.length} hint="The server lists these. If it changes a tool, that tool turns off until you review it. Schedules cannot use them.">
+    <Panel title="Tools" count={server.tools.length} hint="The server lists these. If it changes a tool, that tool turns off until you review it. Schedules cannot use them, and a trigger only if its code lists them.">
       {server.tools.length === 0 ? (
         <p class="empty">{server.status === "connected" ? "The server has no tools." : "The tools show when the server is connected."}</p>
       ) : (

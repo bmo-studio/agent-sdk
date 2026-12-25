@@ -19,7 +19,7 @@ The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/test
 src/
   ports.ts            the nine ports a host implements
   admin/              the admin UI as served; its source is admin-ui/ at the root
-  api/                the management REST API (schedules, prompt, model, tools, MCP servers), over web-standard Request and Response
+  api/                the management REST API (prompt, triggers, schedules, model, tools, MCP servers), over web-standard Request and Response
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
   models/             ModelClient, switchableModel, modelFromConfig, models/claude and models/openai
   channels/           channels/discord
@@ -280,6 +280,37 @@ API shows the text, so put nothing secret in it.
 Editing the prompt does not change the SDK's own rules, `access`, the tools or the limits. It does change how the
 agent behaves for everyone, so whoever holds the admin token can steer it.
 
+## Triggers
+
+A trigger is what makes the agent run. This section is about message triggers; runs at set times are
+[schedules](#schedules), which have their own settings and API. A message trigger holds the instructions and tools for
+its runs, which get the agent's prompt first (who it is, what holds for every run), then the trigger's prompt as their task:
+
+```ts
+triggers: [
+  {
+    key: "discord-message", // stable: the saved prompts, runs and pause belong to it
+    name: "Discord messages",
+    on: "message", // someone mentions the agent, replies to it or writes in one of its threads
+    prompt: { default: "Answer the question. File an issue when the message asks for one." },
+    tools: ["query_app_db", "create_issue"], // the only tools these runs get
+  },
+],
+```
+
+- `channels` limits a trigger to some of `access.channels`; leave it out for all. A channel has at most one message trigger, and
+  one that no trigger covers is answered with the agent's prompt and all its tools. So is every channel of an agent
+  without triggers.
+- The prompt is a string or an editable one, with versions and a way back to the default, exactly like
+  [the agent's](#prompt). Everything else about a trigger changes only in code.
+- **Pause** (admin UI or API) makes the agent silent in the trigger's channels: it does not fall back to answering without
+  the trigger. Each message it ignores is audited as a `refusal` with reason `paused`. Confirm buttons already posted keep working.
+- **Runs**: each message a trigger ran on is kept for `audit.retentionDays` with its start, how long it took, its status
+  (`answered`, `refused` by the hourly limit or the model, `failed`) and which tools it used, or the error. The history holds
+  neither the question nor the answer.
+- Schedules do not get a trigger's prompt or tools. `access`, the limits and Confirm apply to a trigger's runs as to any other.
+- A tool name the agent does not have is refused by `defineAgent`, or logged on each run when a toolkit could provide it.
+
 ## Tools
 
 `defineAgent({ tools })` decides which tools exist and what they do. The admin API and UI can only restrict them, from
@@ -337,7 +368,8 @@ as JSON, which holds all of them:
   the key makes the saved tokens unreadable, and they must be entered again.
 - **Failures**: a server that cannot be reached is left out of answers, shows its error on the page, and is tried again
   after a minute.
-- **Schedules** cannot use these tools.
+- **Schedules** cannot use these tools. Neither can a [trigger](#triggers), whose tools are only those its code lists; they
+  reach messages in channels that no trigger covers.
 
 What such a server returns goes to the model, and a tool on `auto` runs without anyone confirming it, so approve only hosts
 you trust with what the agent reads.
@@ -381,10 +413,14 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 
 | Method and path | Does |
 | --- | --- |
-| `GET /agent` | the agent's name, channels, schedule settings and the tools a schedule may use |
+| `GET /agent` | the agent's name, channels, retention, schedule settings and the tools a schedule may use |
 | `GET /prompt` | the system prompt in use, its version and the default from code |
 | `PUT /prompt` | saves `{ text, version }`: `version` is the one the edit started from (409 if it is no longer the latest), `text: null` goes back to the default |
 | `GET /prompt/history` | the saved versions, newest first |
+| `GET /triggers`, `GET /triggers/:key` | the message triggers: channels, tools, whether each is on, and its last run |
+| `POST /triggers/:key/pause`, `/resume` | silences the agent in the trigger's channels, or lets it answer again |
+| `GET /triggers/:key/runs?limit=` | its latest runs, newest first |
+| `GET`, `PUT /triggers/:key/prompt`, `GET /triggers/:key/prompt/history` | the same as `/prompt` for a trigger's prompt |
 | `GET /model` | the provider, model and effort in use, their version, the deployment's model, and each provider's key secret and whether it is set |
 | `PUT /model` | checks and saves `{ choice: { provider, model, effort? }, version }`: 409 as for the prompt, 422 `check_failed` with the provider's message when the check fails; `choice: null` goes back to the deployment's model |
 | `GET /model/options?refresh=true` | each provider's models and effort values, or why its list failed; `refresh` skips the hour's cache |
@@ -402,18 +438,21 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | `GET`, `PATCH`, `DELETE /schedules/:id` | reads, changes any field of, or deletes an API schedule; for a code schedule, `PATCH` takes only `{ prompt }`, and `null` goes back to the prompt in code |
 | `POST /schedules/:id/pause`, `/resume` | stops and restarts it; a resumed schedule starts from now |
 | `POST /schedules/:id/run` | queues a run now, paused or not (202) |
-| `GET /schedules/:id/runs?limit=` | its latest runs, newest first |
+| `GET /schedules/:id/runs?limit=` | its latest runs, newest first; a run's `trigger` (`cron` or `manual`) says what started it |
 
 Code schedules can be paused, resumed and run, and their prompt changed (`codePrompt` is then the one in code), but any
 other edit and deleting them is refused (409); chat schedules can be
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
-404 for an unknown schedule (or when no token is set), 409 for a conflict or when schedules are off, and 422
-with the problem per field. Changes are audited as `schedule_change`, `prompt_change`, `model_change`, `tool_change` and `mcp_change`.
+404 for an unknown schedule or trigger (or when no token is set), 409 for a conflict or when schedules are off, and 422
+with the problem per field. Changes are audited as `schedule_change`, `trigger_change`, `prompt_change`, `model_change`, `tool_change` and `mcp_change`.
 
 ### Admin UI
 
-The Cloudflare host serves a page at `/admin` for the schedules (list, create, edit, change a code schedule's prompt, pause, resume, run, delete and
-run history), for the tools (turn off or on, add Confirm, change the description, version history), for the MCP servers (add and edit with a form or as JSON, turn their tools on or off, check the connection, remove), for the system prompt (edit, version history, back to the default) and for the model (provider, model, effort, history, back to the deployment's). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
+The Cloudflare host serves a page at `/admin` with the agent's prompt (edit, version history, back to the default), its
+triggers (instructions, runs, pause and resume), its schedules (list, create, edit, change a code schedule's prompt,
+pause, resume, run, delete and run history), its tools (turn off or on, add Confirm, change the description, version
+history), its MCP servers (add and edit with a form or as JSON, turn their tools on or off, check the connection, remove)
+and its model (provider, model, effort, history, back to the deployment's). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
 
@@ -450,6 +489,7 @@ Always on; nothing in `defineAgent` turns them off.
 | Result size | Every tool result is cut to `resultRows` (200) rows and `resultBytes` (16 KiB) before the model sees it, with a note saying what was cut. |
 | Mentions | Every send and edit pings no one (on Discord, `allowed_mentions: { parse: [] }`), and `@everyone`/`@here` are defused in the text too. |
 | Confirm | A tool with `approval: "confirm"` (and every MCP tool not listed in `read`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
+| Triggers | A run gets only its trigger's tools; a paused trigger answers nothing in its channels. |
 | Schedules | Off by default. Runs use only `schedules.tools`, never the schedule tools, at most every `minIntervalMinutes` (chat schedules hourly). A chat schedule (`schedule_create`, itself confirmed) expires after 30 days and counts against its creator's hourly limit; API and code schedules share `maxRunsPerDay` and get no Confirm tools. Every run re-checks its channel against `access`. |
 | Added MCP servers | Off unless the code lists `mcp.hosts`. Requests go only to those hosts, over HTTPS and without redirects. Tools start off, turn off when the server changes them, and are not available to schedules. Tokens are encrypted and sent only to their server's host. |
 | Admin API | Answers nothing until a bearer token of 32+ characters is set; compares it in constant time; the token is not one of the tools' secrets. |
