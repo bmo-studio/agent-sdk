@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { JsonSchema } from "../models/types.js";
 import type { Scheduler, Secrets, Services, SqlSource, Tracer } from "../ports.js";
-import { unknownVariables, VARIABLE_NAME, type EditablePrompt } from "./prompt.js";
+import type { EditablePrompt } from "./prompt.js";
 import { CronError, isTimeZone, parseCron, shortestGapMinutes } from "./cron.js";
 
 /** `confirm` posts a preview with Confirm and Cancel and runs only when the asker confirms; `auto` runs at once. */
@@ -214,11 +214,6 @@ export function defineAgent(definition: AgentDefinition): Agent {
   if (!AGENT_NAME.test(definition.name)) problems.push("name must be lowercase letters, digits and dashes");
   const { prompt } = definition;
   if (!(typeof prompt === "string" ? prompt : prompt.default).trim()) problems.push("prompt is empty");
-  if (typeof prompt !== "string") {
-    const variables = prompt.variables ?? {};
-    for (const name of Object.keys(variables)) if (!VARIABLE_NAME.test(name)) problems.push(`prompt variable ${name} must be lowercase letters, digits and underscores`);
-    for (const name of unknownVariables(prompt.default, variables)) problems.push(`the prompt uses {{${name}}}, which is not in prompt.variables`);
-  }
   if (!CHANNEL_ID.test(definition.access.workspace)) problems.push("access.workspace must be an id");
   if (!definition.access.channels.length) problems.push("access.channels is empty");
   for (const id of [...definition.access.channels, ...(definition.access.roles ?? [])]) {
