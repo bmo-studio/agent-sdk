@@ -4,6 +4,7 @@ export { runEvalSuite, runEvalTry, testSource, type EvalSuiteReport, type EvalTr
 export {
   createEvalRunner,
   type EvalCaseInfo,
+  type EvalHost,
   type EvalModelOption,
   type EvalRunner,
   type EvalRunnerDeps,

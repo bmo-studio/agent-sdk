@@ -19,6 +19,8 @@ import { bindingServices, d1Store, durableKeyValue, emptyDurableObjectStore } fr
 import { evalConfig, hostConfig, type CloudflareBindings, type HostConfig } from "./config.js";
 import { cloudflareComponents, hostStatus, type GatewayState } from "./host.js";
 
+/** The platform stops an alarm after 15 minutes. */
+const MAX_EVAL_TRY_MS = 12 * 60_000;
 const LAST_TICK = "host:lastTickAt";
 
 export interface CreateWorkerOptions {
@@ -78,6 +80,7 @@ interface EvalsStub {
  */
 export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentWorker {
   const log = options.log ?? ((line: string) => console.log(`${agent.name}: ${line}`));
+  if ((options.evals?.tryTimeoutMs ?? 0) > MAX_EVAL_TRY_MS) throw new Error(`createWorker(${agent.name}): evals.tryTimeoutMs can be at most ${MAX_EVAL_TRY_MS} on Cloudflare`);
   let cached: { env: unknown; runtime: Runtime; api: AdminApi | undefined; ui: AdminUi | undefined } | undefined;
 
   function modelFor(config: HostConfig) {
@@ -236,7 +239,7 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
   }
 
   /**
-   * The eval runner: one try per alarm, apart from the staff's queue. It is given the test databases and the suite's
+   * Hosts the eval runner: one try per alarm, apart from the staff's queue. It is given the test databases and the suite's
    * fakes, never the live SQL sources, services, tool secrets or chat.
    */
   class Evals extends DurableObject {
@@ -258,9 +261,11 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
         store,
         sql: pgSource(evals.sources),
         liveSources: Object.keys(config.sources),
-        tryStore: () => emptyDurableObjectStore(state.storage),
-        state: durableKeyValue(state.storage),
-        setAlarm: (at) => state.storage.setAlarm(at),
+        host: {
+          state: durableKeyValue(state.storage),
+          wakeAt: (at) => state.storage.setAlarm(at),
+          tryStore: () => emptyDurableObjectStore(state.storage),
+        },
         clock,
         versions: evals.versions,
         log,
@@ -282,7 +287,7 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
     }
 
     override async alarm(): Promise<void> {
-      await this.runner?.alarm();
+      await this.runner?.wake();
     }
   }
 

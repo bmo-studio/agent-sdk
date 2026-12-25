@@ -55,7 +55,7 @@ export interface EvalSuite<Fakes extends EvalFakes = EvalFakes> {
   fakes?(): Fakes;
   /** Runs that may start in any 24 hours. Default 10. */
   runsPerDay?: number;
-  /** After this long a try is given up as an error. Default 5 minutes, at most 12. */
+  /** After this long a try is given up as an error. Default 5 minutes. A host may set a maximum: 12 on Cloudflare. */
   tryTimeoutMs?: number;
   /** Recorded with each run, such as `{ app: "<git sha>" }`. */
   versions?: Record<string, string>;
@@ -64,8 +64,7 @@ export interface EvalSuite<Fakes extends EvalFakes = EvalFakes> {
 export const DEFAULT_EVAL_TRIES = 3;
 export const DEFAULT_EVAL_RUNS_PER_DAY = 10;
 export const DEFAULT_EVAL_TRY_TIMEOUT_MS = 5 * 60_000;
-/** A Durable Object alarm may run for 15 minutes. */
-const MAX_TRY_TIMEOUT_MS = 12 * 60_000;
+const MAX_TRY_TIMEOUT_MS = 60 * 60_000;
 const MAX_TRIES = 10;
 
 function duplicates(names: string[]): string[] {

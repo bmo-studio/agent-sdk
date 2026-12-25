@@ -147,15 +147,13 @@ function setup(options: { answer?: Answer; suite?: EvalSuite; agent?: Agent; pg?
       store,
       sql: (options.pg ?? fakePg()).source,
       liveSources: options.liveSources ?? ["app"],
-      tryStore: () => nodeSqliteStore(),
-      state,
-      setAlarm: async (at) => void alarms.push(at),
+      host: { state, wakeAt: async (at) => void alarms.push(at), tryStore: () => nodeSqliteStore() },
       clock: time,
       versions: { worker: "v1" },
     });
   const runner = make();
   const drain = async (r = runner) => {
-    for (let i = 0; i < 100 && state.data.has("active"); i++) await r.alarm();
+    for (let i = 0; i < 100 && state.data.has("active"); i++) await r.wake();
     expect(state.data.has("active")).toBe(false);
   };
   const h = createHarness({ agent: subject, model, store: db, fallbackEncryptionKey: TOKEN });
@@ -199,11 +197,11 @@ describe("defineEvals", () => {
 });
 
 describe("a run", () => {
-  it("passes when every try does, one try per alarm, and keeps its results and setup", async () => {
+  it("passes when every try does, one try per wake-up, and keeps its results and setup", async () => {
     const s = setup();
     const id = await s.runner.start({}, "an");
     expect(s.requests).toHaveLength(0);
-    await s.runner.alarm();
+    await s.runner.wake();
     const partway = (await s.api("GET", `/evals/runs/${id}`)).body as EvalRunDetail;
     expect(partway).toMatchObject({ status: "running", passed: 0, total: 2, finishedAt: null, tries: { pass: 1, queued: 3 } });
     await s.drain();
@@ -325,7 +323,7 @@ describe("a run", () => {
       },
     });
     const id = await s.runner.start({}, "an");
-    await s.runner.alarm();
+    await s.runner.wake();
     release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     // The late answer asked for a tool, but the try is over: no second model call.
@@ -349,9 +347,9 @@ describe("a run", () => {
     let hang = true;
     const s = setup({ answer: (r) => (hang ? new Promise<ModelResponse>(() => {}) : goodModel(r)) });
     const id = await s.runner.start({}, "an");
-    void s.runner.alarm();
+    void s.runner.wake();
     await expect.poll(() => s.requests.length).toBe(1);
-    // An alarm is set for after the try, in case the host dies and forgets this one.
+    // A wake-up is set for after the try, in case the host dies and forgets this one.
     expect(s.alarms.at(-1)).toBe(s.clock.at + 6 * 60_000);
     // Looking at it does not disturb a try that is still running, but wakes a runner that lost one.
     await s.runner.active();
@@ -376,7 +374,7 @@ describe("a run", () => {
       if (failures-- > 0) throw new Error("D1 is down");
       return save(...args);
     };
-    await s.runner.alarm();
+    await s.runner.wake();
     expect(s.alarms.at(-1)).toBe(s.clock.at + 2000);
     await s.drain();
     const [run] = (await s.api("GET", "/evals/runs")).body.runs;
@@ -387,7 +385,7 @@ describe("a run", () => {
   it("ends a run whose runner lost it", async () => {
     const s = setup();
     const id = await s.runner.start({}, "an");
-    await s.runner.alarm();
+    await s.runner.wake();
     s.state.data.clear();
     expect((await s.api("GET", "/evals")).body.runningId).toBeNull();
     expect((await s.api("GET", `/evals/runs/${id}`)).body).toMatchObject({ status: "error", tries: { pass: 1, interrupted: 3 } });
@@ -396,7 +394,7 @@ describe("a run", () => {
   it("does not mix two versions of the agent in one run", async () => {
     const s = setup();
     const id = await s.runner.start({}, "an");
-    await s.runner.alarm();
+    await s.runner.wake();
     const paid = s.requests.length;
     await s.drain(s.restart({ agent: defineAgent({ ...agent, prompt: { default: "New prompt." } }) }));
     const run = (await s.api("GET", `/evals/runs/${id}`)).body as EvalRunDetail;
@@ -447,7 +445,7 @@ describe("what a run uses", () => {
   it("makes the remaining tries errors when the saved key is removed during a run", async () => {
     const s = setup();
     const id = await s.runner.start({}, "an");
-    await s.runner.alarm();
+    await s.runner.wake();
     await s.store.deleteProviderKey("openai");
     await s.drain();
     const run = (await s.api("GET", `/evals/runs/${id}`)).body as EvalRunDetail;

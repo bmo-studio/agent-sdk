@@ -94,6 +94,11 @@ describe("evalConfig", () => {
     expect(same).toMatchObject({ problem: "the test database of the source app uses the live binding APP_DB", sources: {} });
   });
 
+  it("limits a try to what an alarm allows", () => {
+    const evals = defineEvals({ cases: [{ name: "a", question: "b", checks: [{ name: "c", check: () => true }] }], tryTimeoutMs: 20 * 60_000 });
+    expect(() => createWorker(echoAgent, { channel: discordChannel(), evals })).toThrow("tryTimeoutMs can be at most 720000 on Cloudflare");
+  });
+
   it("leaves the agent running when only its evals are set up wrong", async () => {
     const suite = defineEvals({ cases: [{ name: "a", question: "b", checks: [{ name: "c", check: () => true }] }], databases: { app: "agent_eval" } });
     const worker = createWorker(echoAgent, { channel: discordChannel(), model: () => ({ id: "m", complete: async () => { throw new Error("unused"); } }), evals: suite, log: () => {} });

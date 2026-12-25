@@ -514,7 +514,9 @@ export const evals = defineEvals({
 });
 ```
 
-On Cloudflare, pass it to `createWorker`, export the runner and add its bindings:
+The suite, the runner and the API are the same on every host. A host only keeps the runner's state and wakes it up.
+
+**On Cloudflare**, that is a Durable Object. Pass the suite to `createWorker`, export the runner and add its bindings:
 
 ```ts
 const worker = createWorker(agent, {
@@ -531,6 +533,34 @@ export class Evals extends worker.Evals {}
 "hyperdrive": [{ "binding": "APP_DB", "id": "..." }, { "binding": "APP_EVAL_DB", "id": "..." }],
 "version_metadata": { "binding": "CF_VERSION_METADATA" } // optional: records the Worker's version with each run
 ```
+
+**On another host**, such as a Node process on a VPS, build the same parts next to `createRuntime`
+(`pgSource` and `nodeSqliteStore` are exported from `@bmo-studio/agent-sdk/testing`):
+
+```ts
+const runner = createEvalRunner({
+  agent, suite: evals, clock,
+  store: new AgentStore(store, agent.name),
+  model: runtime.model,
+  sql: pgSource({ app: process.env.APP_EVAL_DATABASE_URL! }), // the test databases only
+  liveSources: ["app"],
+  host: {
+    state, // a KeyValue that survives a restart, such as a table in SQLite
+    wakeAt: async (at) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void runner.wake(), Math.max(0, at - Date.now()));
+    },
+    tryStore: () => nodeSqliteStore(), // empty for every try
+  },
+});
+await runner.resume(); // timers are lost in a restart
+const service = createEvalService({ suite: evals, store: new AgentStore(store, agent.name), model: runtime.model, runner, clock });
+createAdminApi(runtime, { token, evals: service });
+```
+
+There must be one runner for each agent, so run it in one process only.
+
+How it works, on any host:
 
 - **What is tested**: the prompt and tool settings saved in the admin when the run starts, else the code's. A caller can
   change only the model, to one in `models`. The run keeps the exact prompt, tools, limits, cases and versions it used. If a
@@ -549,12 +579,11 @@ export class Evals extends worker.Evals {}
   itself is stopped only by its missing secret.
 - **Test databases**: every live source needs one, under another binding. Each connection asks for `current_database()` and is
   refused unless it is the name in `databases`. A run does not start until that works.
-- **Limits**: one run at a time, `runsPerDay` (default 10) in any 24 hours, one try per Durable Object alarm, apart from the
-  staff's queue. Runs are not purged with the audit log.
+- **Limits**: one run at a time, `runsPerDay` (default 10) in any 24 hours, one try at a time, apart from the staff's
+  questions. Runs are not purged with the audit log.
 
 From a command line or CI, `runEvalSuite({ agent, suite, model, sql, store: () => nodeSqliteStore() })` runs the same cases by
-the same rules and saves nothing. It tests the code's prompt unless `saved` is given. On another host, build the parts with `createEvalRunner` and `createEvalService`,
-and pass the service to `createAdminApi` as `evals`.
+the same rules and saves nothing. It tests the code's prompt unless `saved` is given.
 
 ## Adding a channel, model or host
 

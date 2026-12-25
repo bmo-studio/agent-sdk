@@ -77,6 +77,16 @@ interface ActiveRun {
   saveFailures: number;
 }
 
+/** What a host gives the runner: any place that can keep a little state and call it back, such as a process with a timer. */
+export interface EvalHost {
+  /** Survives a restart. */
+  state: KeyValue;
+  /** Calls the runner's `wake()` once at that time, replacing an earlier call. If this does not survive a restart, call `resume()` after one. */
+  wakeAt(atMs: number): Promise<void>;
+  /** Returns the store of one try, emptied. */
+  tryStore(): SqlStore;
+}
+
 export interface EvalRunnerDeps {
   agent: Agent;
   suite: EvalSuite;
@@ -88,26 +98,23 @@ export interface EvalRunnerDeps {
   sql: SqlSource;
   /** The names of the live SqlSources; each needs a test database. */
   liveSources: string[];
-  /** Returns the store of one try, emptied. */
-  tryStore(): SqlStore;
-  /** Durable state of the runner. */
-  state: KeyValue;
-  /** Wakes the runner once at that time, replacing an earlier alarm. The host then calls `alarm()`. */
-  setAlarm(atMs: number): Promise<void>;
+  host: EvalHost;
   clock: { now(): number };
   versions?: Record<string, string>;
   redact?: (text: string) => string;
   log?: (line: string) => void;
 }
 
-/** Runs one suite at a time, one try per alarm. There must be a single runner for each agent. */
+/** Runs one suite at a time, one try per `wake()`. There must be a single runner for each agent. */
 export interface EvalRunner {
   /** Checks that a run may start and starts it. Returns its id. */
   start(input: unknown, actor: string): Promise<string>;
   /** The id of the run in progress. If a restart cut it off, this gets it going again at once. */
   active(): Promise<string | null>;
-  /** Runs the next try. It does not throw: a host would repeat the alarm, and pay for the try again. */
-  alarm(): Promise<void>;
+  /** Runs the next try. It does not throw: a host that retries would pay for the try again. */
+  wake(): Promise<void>;
+  /** Carries on with a run that was in progress. For hosts whose wake-ups do not survive a restart. */
+  resume(): Promise<void>;
 }
 
 export function caseInfo(suite: EvalSuite): EvalCaseInfo[] {
@@ -139,7 +146,8 @@ export function recentRuns(store: AgentStore, now: number): Promise<number> {
 }
 
 export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
-  const { agent, suite, store, state, clock } = deps;
+  const { agent, suite, store, host, clock } = deps;
+  const { state } = host;
   const log = deps.log ?? (() => {});
   const redact = deps.redact ?? redactKeys;
   const databases = suite.databases ?? {};
@@ -201,7 +209,7 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
     const trigger = evalTrigger(agent);
     const triggerPrompt = trigger && typeof trigger.prompt !== "string" ? await store.latestPrompt(trigger.key) : undefined;
     const saved: SavedSetup = { prompt: prompt?.text ?? null, triggerPrompt: triggerPrompt?.text ?? null, tools: await store.latestToolSettings() };
-    const setup = await describeSetup({ agent, suite, store: deps.tryStore(), saved });
+    const setup = await describeSetup({ agent, suite, store: host.tryStore(), saved });
     if (setup.errors.length) throw new ScheduleError("check_failed", redact(`a toolkit did not load: ${setup.errors.join("; ")}`));
 
     const cases = caseInfo(suite);
@@ -232,14 +240,14 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
     };
     await save(run);
     // Late enough to leave the rest of this call alone; it carries on if this call is cut off.
-    await deps.setAlarm(clock.now() + 60_000);
+    await host.wakeAt(clock.now() + 60_000);
     try {
       await create(run);
     } catch (error) {
       await state.delete(ACTIVE);
       throw error;
     }
-    await deps.setAlarm(clock.now());
+    await host.wakeAt(clock.now());
     return run.run.id;
   }
 
@@ -275,7 +283,7 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
         evalCase,
         model,
         sql: deps.sql,
-        store: deps.tryStore(),
+        store: host.tryStore(),
         saved: run.saved,
         expected: { prompt: snapshot.prompt.text, triggerPrompt: snapshot.trigger?.prompt.text ?? null, tools: snapshot.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) },
         redact,
@@ -316,8 +324,8 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
       if (run.next < run.tries.length) {
         const startedAt = clock.now();
         await store.startEvalTry(run.run.id, run.next, startedAt);
-        // In case this alarm never comes back to set the next one.
-        await deps.setAlarm(startedAt + (suite.tryTimeoutMs ?? DEFAULT_EVAL_TRY_TIMEOUT_MS) + 60_000);
+        // In case this call never comes back to set the next one.
+        await host.wakeAt(startedAt + (suite.tryTimeoutMs ?? DEFAULT_EVAL_TRY_TIMEOUT_MS) + 60_000);
         run.current = { startedAt };
         await save(run);
         const finished = await runNext(run);
@@ -335,10 +343,10 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
         return;
       }
       await save(run);
-      await deps.setAlarm(clock.now() + Math.min(RETRY_MS * 2 ** (run.saveFailures - 1), MAX_RETRY_MS));
+      await host.wakeAt(clock.now() + Math.min(RETRY_MS * 2 ** (run.saveFailures - 1), MAX_RETRY_MS));
       return;
     }
-    if (run.next < run.tries.length) return deps.setAlarm(clock.now());
+    if (run.next < run.tries.length) return host.wakeAt(clock.now());
     await state.delete(ACTIVE);
   }
 
@@ -357,19 +365,22 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
       if (!starting) {
         await store.migrate();
         await reconcile(run?.run.id);
-        // Otherwise it would wait for the alarm set in case its try never came back.
-        if (run?.current && !busy) await deps.setAlarm(clock.now());
+        // Otherwise it would wait for the wake-up set in case its try never came back.
+        if (run?.current && !busy) await host.wakeAt(clock.now());
       }
       return run?.run.id ?? null;
     },
-    async alarm() {
+    async resume() {
+      if (!busy && (await active())) await host.wakeAt(clock.now());
+    },
+    async wake() {
       if (busy) return;
       busy = true;
       try {
         await advance();
       } catch (error) {
-        log(`eval alarm failed: ${redact(String(error))}`);
-        await deps.setAlarm(clock.now() + MAX_RETRY_MS).catch(() => {});
+        log(`eval runner failed: ${redact(String(error))}`);
+        await host.wakeAt(clock.now() + MAX_RETRY_MS).catch(() => {});
       } finally {
         busy = false;
       }
