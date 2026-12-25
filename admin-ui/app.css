@@ -85,6 +85,9 @@ header {
   display: block;
   font-weight: 700;
 }
+.workspace .host {
+  display: block;
+}
 #menu {
   display: flex;
   flex: 1;
@@ -126,13 +129,28 @@ header {
   border-radius: 2px;
   background: var(--accent);
 }
-#menu .group .icon:last-child {
-  margin-left: auto;
+#menu .group {
+  display: flex;
 }
-#menu .group[aria-expanded="true"] .icon:last-child {
+#menu .group a {
+  flex: 1;
+}
+#menu .group button {
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+}
+#menu .group [aria-expanded="true"] .icon {
   transform: rotate(90deg);
 }
-#capabilities a {
+#menu .fold .icon:last-child {
+  margin-left: auto;
+  margin-right: 5px;
+}
+#menu .fold[aria-expanded="true"] .icon:last-child {
+  transform: rotate(90deg);
+}
+#menu .children a {
   padding-left: 37px;
 }
 button.menu {
@@ -505,7 +523,7 @@ form {
   display: grid;
   gap: 20px;
 }
-form.panel-body {
+form.editor {
   gap: 12px;
 }
 fieldset {
@@ -674,6 +692,7 @@ td .badges {
   background: currentColor;
 }
 .on,
+.answered,
 .posted {
   --tone: var(--good);
 }
@@ -692,6 +711,9 @@ dl.facts {
   gap: 20px 32px;
   margin: 0;
   padding: 16px;
+}
+dl + form {
+  margin-top: 32px;
 }
 dt {
   color: var(--muted);

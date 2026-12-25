@@ -203,7 +203,7 @@ function Chat({ session, agent }: { session: ChatSession; agent: string }) {
             <AuiIf condition={(s) => s.thread.isEmpty}>
               <div className="welcome">
                 <h2>Ask {agent} a question</h2>
-                <p>It answers with the same prompt, model, tools and limits as in its channels. Nothing is posted there.</p>
+                <p>It answers with its own prompt, model, limits and all its tools. Trigger instructions do not apply, and nothing is posted in a channel.</p>
               </div>
             </AuiIf>
             <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />

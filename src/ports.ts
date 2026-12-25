@@ -121,8 +121,8 @@ export function httpsOutbound(send: (request: Request) => Promise<Response>): Ou
       const url = new URL(request.url);
       if (url.protocol !== "https:" || url.host !== host || url.username || url.password) throw new Error(`refused a request that is not to https://${host}`);
       const response = await send(new Request(request, { redirect: "manual" }));
-      // Browsers hide a redirect's status; Workers and Node show it.
-      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      // Browsers hide a redirect's status; Workers and Node show it. The Workers types leave "opaqueredirect" out.
+      if ((response.type as string) === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
         await response.body?.cancel();
         throw new Error(`${host} answered with a redirect, which is not followed`);
       }

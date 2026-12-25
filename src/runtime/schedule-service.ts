@@ -89,6 +89,8 @@ export interface AgentInfo {
     maxRunsPerDay: number;
     tools: { name: string; description: string; approval: Tool["approval"] }[];
   };
+  /** Days the audit log and run histories are kept. */
+  retentionDays: number;
 }
 
 export type ScheduleErrorCode = "invalid" | "not_found" | "conflict" | "off" | "check_failed" | "rate_limited";
@@ -265,6 +267,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
           maxRunsPerDay: settings.maxRunsPerDay ?? DEFAULT_MAX_RUNS_PER_DAY,
           tools: settings.enabled ? (await schedulableTools()).map((t) => ({ name: t.name, description: t.description, approval: t.approval })) : [],
         },
+        retentionDays: agent.audit.retentionDays,
       };
     },
 

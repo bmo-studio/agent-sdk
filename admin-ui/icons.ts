@@ -12,10 +12,12 @@ export const ICONS = {
   plus: "M12 5v14M5 12h14",
   prompt: "M4 5h16M4 10h16M4 15h10M4 20h6",
   retry: "M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5",
+  runtime: "M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01",
   schedule: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 3v4M8 3v4M3 10h18M9 15l2 2 4-4",
   search: "M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM15 15l5 5",
   send: "M12 19V5M6 11l6-6 6 6",
   signOut: "M14 4h5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-5M10 8l-4 4 4 4M6 12h10",
   stop: "M7 7h10v10H7z",
+  trigger: "M13 3 5 13h6l-1 8 8-10h-6z",
   tool: "M14 6a4 4 0 0 1 5-1l-3 3 1 2 2 1 3-3a4 4 0 0 1-6 4l-7 7a2 2 0 0 1-3-3l7-7a4 4 0 0 1 1-3z",
 };

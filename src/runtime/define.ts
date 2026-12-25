@@ -122,6 +122,8 @@ export interface AgentDefinition {
     confirmMinutes?: number;
   };
   schedules?: ScheduleSettings;
+  /** What the agent does when something happens, on top of its prompt. Runs at set times are `schedules`. */
+  triggers?: TriggerDefinition[];
   /** Lets admins add remote MCP servers through the admin API. Leave it out to keep the servers to those in `tools`. */
   mcp?: McpSettings;
   audit: { retentionDays: number };
@@ -143,6 +145,24 @@ function mcpProblems(settings: McpSettings | undefined): string[] {
   // A name with a letter in its last part: no address, no "localhost", no wildcard.
   const isHost = (host: string) => /^([a-z0-9-]+\.)+[a-z0-9-]*[a-z][a-z0-9-]*(:\d+)?$/.test(host) && URL.canParse(`https://${host}`) && new URL(`https://${host}`).host === host;
   return settings.hosts.filter((host) => !isHost(host)).map((host) => `mcp.hosts: ${host} must be a plain host name, such as mcp.example.com`);
+}
+
+/**
+ * Instructions and tools for one kind of event, as a schedule has for a time. The run gets the agent's prompt
+ * first, then the trigger's. While a trigger is paused, the agent is silent in its channels. A channel no trigger covers is answered with the agent's prompt and all its tools.
+ */
+export interface TriggerDefinition {
+  /** Stable key: saved versions of the prompt belong to it. */
+  key: string;
+  name: string;
+  /** `message`: someone mentions the agent, replies to it or writes in one of its threads. */
+  on: "message";
+  /** Listed channels it covers; threads under them follow. Default all. One trigger per channel. */
+  channels?: string[];
+  /** A string is fixed in code; an `EditablePrompt` can be changed through the admin API. */
+  prompt: string | EditablePrompt;
+  /** The only tools a run may use. */
+  tools: string[];
 }
 
 /** A schedule kept in code: the runtime creates, updates and removes it to match on every deploy. */
@@ -182,7 +202,7 @@ export interface ScheduleSettings {
 export const DEFAULT_SCHEDULE_TIMEZONE = "UTC";
 export const DEFAULT_MIN_INTERVAL_MINUTES = 60;
 export const DEFAULT_MAX_RUNS_PER_DAY = 24;
-const SCHEDULE_KEY = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const KEY = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
 function scheduleProblems(definition: AgentDefinition): string[] {
   const settings = definition.schedules;
@@ -198,7 +218,7 @@ function scheduleProblems(definition: AgentDefinition): string[] {
   const keys = new Set<string>();
   for (const d of settings.definitions ?? []) {
     const where = `schedule ${d.key}`;
-    if (!SCHEDULE_KEY.test(d.key)) problems.push(`${where}: key must be lowercase letters, digits and dashes`);
+    if (!KEY.test(d.key)) problems.push(`${where}: key must be lowercase letters, digits and dashes`);
     if (keys.has(d.key)) problems.push(`${where} is listed twice`);
     keys.add(d.key);
     if (!d.name.trim()) problems.push(`${where}: name is empty`);
@@ -222,6 +242,36 @@ function scheduleProblems(definition: AgentDefinition): string[] {
   return problems;
 }
 
+function promptProblems(prompt: string | EditablePrompt, where = ""): string[] {
+  return (typeof prompt === "string" ? prompt : prompt.default).trim() ? [] : [`${where}prompt is empty`];
+}
+
+function triggerProblems(definition: AgentDefinition): string[] {
+  const problems: string[] = [];
+  const keys = new Set<string>();
+  const covered = new Set<string>();
+  // A toolkit's tools, and the schedule tools, are only known at run time.
+  const chatSchedules = definition.schedules?.enabled === true && definition.schedules.chat !== false;
+  const names = chatSchedules || definition.tools.some((tool) => tool.kind === "toolkit") ? undefined : new Set(definition.tools.map((tool) => tool.name));
+  for (const trigger of definition.triggers ?? []) {
+    const where = `trigger ${trigger.key}`;
+    if (!KEY.test(trigger.key)) problems.push(`${where}: key must be lowercase letters, digits and dashes`);
+    if (keys.has(trigger.key)) problems.push(`${where} is listed twice`);
+    keys.add(trigger.key);
+    if (!trigger.name.trim()) problems.push(`${where}: name is empty`);
+    problems.push(...promptProblems(trigger.prompt, `${where}: `));
+    if (trigger.channels && !trigger.channels.length) problems.push(`${where}: channels is empty`);
+    for (const channel of trigger.channels ?? definition.access.channels) {
+      if (!definition.access.channels.includes(channel)) problems.push(`${where}: channel ${channel} is not in access.channels`);
+      else if (covered.has(channel)) problems.push(`${where}: channel ${channel} already has a ${trigger.on} trigger`);
+      covered.add(channel);
+    }
+    if (!trigger.tools.length) problems.push(`${where}: tools is empty`);
+    if (names) for (const tool of trigger.tools) if (!names.has(tool)) problems.push(`${where}: tool ${tool} is not one of the agent's tools`);
+  }
+  return problems;
+}
+
 export interface Agent extends Readonly<Omit<AgentDefinition, "access">> {
   readonly kind: "agent";
   /** As defined, with `roles` always present: empty means no role check. */
@@ -234,8 +284,7 @@ const CHANNEL_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 export function defineAgent(definition: AgentDefinition): Agent {
   const problems: string[] = [];
   if (!AGENT_NAME.test(definition.name)) problems.push("name must be lowercase letters, digits and dashes");
-  const { prompt } = definition;
-  if (!(typeof prompt === "string" ? prompt : prompt.default).trim()) problems.push("prompt is empty");
+  problems.push(...promptProblems(definition.prompt));
   if (!CHANNEL_ID.test(definition.access.workspace)) problems.push("access.workspace must be an id");
   if (!definition.access.channels.length) problems.push("access.channels is empty");
   for (const id of [...definition.access.channels, ...(definition.access.roles ?? [])]) {
@@ -252,7 +301,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
     if (names.has(tool.name)) problems.push(`tool ${tool.name} is listed twice`);
     names.add(tool.name);
   }
-  problems.push(...scheduleProblems(definition), ...mcpProblems(definition.mcp));
+  problems.push(...scheduleProblems(definition), ...triggerProblems(definition), ...mcpProblems(definition.mcp));
   if (problems.length) throw new Error(`defineAgent(${definition.name}): ${problems.join("; ")}`);
   return Object.freeze({
     ...definition,

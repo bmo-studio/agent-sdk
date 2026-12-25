@@ -4,10 +4,12 @@ import type { McpInput, McpPreview, McpServerView, McpView } from "../src/runtim
 import type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../src/runtime/model-service.js";
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
 import type { AgentInfo as ScheduleInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
+import type { ConnectionState, HostRole, RuntimeView } from "../src/runtime/host.js";
 import type { ToolInput, ToolsView, ToolVersionView, ToolView } from "../src/runtime/tool-service.js";
+import type { TriggerRunView, TriggerView } from "../src/runtime/trigger-service.js";
 
 export type AgentInfo = ScheduleInfo & { chat: boolean };
-export type { McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView };
+export type { ConnectionState, HostRole, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView, TriggerRunView, TriggerView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -79,11 +81,13 @@ export function createApi(token: string, onUnauthorized: () => void) {
     }
   }
 
+  const triggerAt = (key: string) => `/triggers/${encodeURIComponent(key)}`;
   const at = (id: string) => `/schedules/${encodeURIComponent(id)}`;
   return {
     chat,
     decide: (id: string, action: ChatDecision) => call<ChatDecisionView>("POST", `/chat/confirmations/${encodeURIComponent(id)}`, { action }),
     info: () => call<AgentInfo>("GET", "/agent"),
+    runtime: () => call<RuntimeView>("GET", "/runtime"),
     list: async () => (await call<{ schedules: ScheduleView[] }>("GET", "/schedules")).schedules,
     get: (id: string) => call<ScheduleView>("GET", at(id)),
     runs: async (id: string) => (await call<{ runs: ScheduleRunView[] }>("GET", `${at(id)}/runs?limit=50`)).runs,
@@ -92,9 +96,15 @@ export function createApi(token: string, onUnauthorized: () => void) {
     update: (id: string, changes: ScheduleUpdate | CodeScheduleUpdate) => call<ScheduleView>("PATCH", at(id), changes),
     remove: (id: string) => call<void>("DELETE", at(id)),
     setEnabled: (id: string, enabled: boolean) => call<ScheduleView>("POST", `${at(id)}/${enabled ? "resume" : "pause"}`),
-    prompt: () => call<PromptView>("GET", "/prompt"),
-    promptHistory: async () => (await call<{ versions: PromptVersionView[] }>("GET", "/prompt/history")).versions,
-    savePrompt: (text: string | null, version: number) => call<PromptView>("PUT", "/prompt", { text, version }),
+    /** The system prompt, or a trigger's. */
+    prompt: (trigger?: string) => {
+      const path = trigger === undefined ? "/prompt" : `${triggerAt(trigger)}/prompt`;
+      return {
+        get: () => call<PromptView>("GET", path),
+        history: async () => (await call<{ versions: PromptVersionView[] }>("GET", `${path}/history`)).versions,
+        save: (text: string | null, version: number) => call<PromptView>("PUT", path, { text, version }),
+      };
+    },
     tools: () => call<ToolsView>("GET", "/tools"),
     toolHistory: async (name: string) => (await call<{ versions: ToolVersionView[] }>("GET", `/tools/${encodeURIComponent(name)}/history`)).versions,
     saveTool: (name: string, input: ToolInput) => call<ToolsView>("PUT", `/tools/${encodeURIComponent(name)}`, input),
@@ -107,5 +117,9 @@ export function createApi(token: string, onUnauthorized: () => void) {
     modelHistory: async () => (await call<{ versions: ModelVersionView[] }>("GET", "/model/history")).versions,
     saveModel: (choice: ModelInput["choice"], version: number) => call<ModelView>("PUT", "/model", { choice, version }),
     run: (id: string) => call<unknown>("POST", `${at(id)}/run`),
+    triggers: async () => (await call<{ triggers: TriggerView[] }>("GET", "/triggers")).triggers,
+    trigger: (key: string) => call<TriggerView>("GET", triggerAt(key)),
+    triggerRuns: async (key: string) => (await call<{ runs: TriggerRunView[] }>("GET", `${triggerAt(key)}/runs?limit=50`)).runs,
+    setTriggerEnabled: (key: string, enabled: boolean) => call<TriggerView>("POST", `${triggerAt(key)}/${enabled ? "resume" : "pause"}`),
   };
 }
