@@ -12,9 +12,12 @@ const TARGET = `${root}src/admin/assets.generated.ts`;
 export async function generate() {
   const { outputFiles } = await build({
     absWorkingDir: root,
-    entryPoints: { "app.js": "admin-ui/main.tsx", "app.css": "admin-ui/app.css" },
+    entryPoints: [{ in: "admin-ui/main.tsx", out: "app" }, { in: "admin-ui/app.css", out: "app" }],
     outdir: "out",
     entryNames: "[name]",
+    // The chat brings React and assistant-ui, so it is a file of its own that loads when someone opens it.
+    splitting: true,
+    chunkNames: "[name]-[hash]",
     assetNames: "[name]-[hash]",
     loader: { ".woff2": "file" },
     bundle: true,
@@ -28,11 +31,12 @@ export async function generate() {
     jsxImportSource: "preact",
     tsconfigRaw: {},
   });
-  const text = (extension) => outputFiles.find((file) => file.path.endsWith(extension)).text;
+  const text = (name) => outputFiles.find((file) => basename(file.path) === name).text;
+  const chunks = Object.fromEntries(outputFiles.filter((file) => /-[A-Z0-9]{8}\.js$/.test(file.path)).map((file) => [basename(file.path), file.text]));
   const fonts = Object.fromEntries(
     outputFiles.filter((file) => file.path.endsWith(".woff2")).map((file) => [basename(file.path), Buffer.from(file.contents).toString("base64")]),
   );
-  const assets = { html: readFileSync(`${root}admin-ui/index.html`, "utf8"), js: text(".js"), css: text(".css"), fonts };
+  const assets = { html: readFileSync(`${root}admin-ui/index.html`, "utf8"), js: text("app.js"), css: text("app.css"), chunks, fonts };
   const lines = Object.entries(assets).map(([name, value]) => `export const ${name} = ${JSON.stringify(value)};\n`);
   return `// Generated from admin-ui/ by \`npm run build:admin-ui\`. Do not edit.\n${lines.join("")}`;
 }

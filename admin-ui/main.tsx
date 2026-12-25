@@ -1,6 +1,8 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
+import { ChatPage } from "./chat-page.js";
+import { ChatSession } from "./chat-session.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
 import { McpPage, McpServerPage } from "./mcp-page.js";
 import { ModelPage } from "./model-page.js";
@@ -13,7 +15,7 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-type RoutePage = "mcp" | "model" | "prompt" | "schedules" | "tools";
+type RoutePage = "chat" | "mcp" | "model" | "prompt" | "schedules" | "tools";
 
 function useRoute(): { page: RoutePage; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
@@ -22,6 +24,7 @@ function useRoute(): { page: RoutePage; id?: string | undefined } {
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
   }, []);
+  if (hash === "#/chat") return { page: "chat" };
   if (hash === "#/prompt") return { page: "prompt" };
   if (hash === "#/model") return { page: "model" };
   const [, page = "schedules", id] = /^#\/(mcp|schedules|tools)(?:\/(.+))?$/.exec(hash) ?? [];
@@ -509,6 +512,8 @@ function CapabilitiesMenu({ route }: { route: RoutePage }) {
 
 function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () => void; onExpired: () => void }) {
   const api = useMemo(() => createApi(token, onExpired), [token]);
+  const session = useMemo(() => new ChatSession(api), [api]);
+  useEffect(() => () => session.stop(), [session]);
   const info = useLoad(api.info, "info");
   const { page: route, id } = useRoute();
   const [draft, setDraft] = useState<PromptDraft>();
@@ -544,6 +549,10 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
               <Icon name="schedule" />
               Schedules
             </a>
+            <a href="#/chat" aria-current={route === "chat" ? "page" : undefined}>
+              <Icon name="chat" />
+              Chat
+            </a>
             <CapabilitiesMenu route={route} />
             <a href="#/prompt" aria-current={route === "prompt" ? "page" : undefined}>
               <Icon name="prompt" />
@@ -561,7 +570,9 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
         </div>
       </header>
       {page ? (
-        route === "prompt" ? (
+        route === "chat" ? (
+          <ChatPage session={session} agent={page.info.name} on={page.info.chat} />
+        ) : route === "prompt" ? (
           <PromptPage api={api} draft={draft} setDraft={setDraft} notify={page.notify} />
         ) : route === "mcp" ? (
           id ? (

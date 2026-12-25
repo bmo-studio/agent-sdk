@@ -316,4 +316,59 @@ describe("the OpenAI model client", () => {
       },
     ]);
   });
+
+  it("streams the text to a caller that takes it, and still returns the whole response", async () => {
+    const whole = answer([text("Năm người.")]);
+    const stream = (...events: unknown[]) => {
+      const bytes = new TextEncoder().encode(
+        events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""),
+      );
+      const sent: Record<string, unknown>[] = [];
+      const model = openai({
+        apiKey: "k",
+        model: "m",
+        fetch: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          sent.push(JSON.parse(init!.body as string));
+          // One byte at a time, so events and letters are cut in the middle.
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                for (const byte of bytes)
+                  controller.enqueue(new Uint8Array([byte]));
+                controller.close();
+              },
+            }),
+          );
+        }) as typeof fetch,
+      });
+      return { model, sent };
+    };
+    const seen: string[] = [];
+    const onText = (part: string) => void seen.push(part);
+    const { model, sent } = stream(
+      { type: "response.created", response: { status: "in_progress" } },
+      { type: "response.output_text.delta", delta: "Năm " },
+      { type: "response.output_text.delta", delta: "người." },
+      { type: "response.completed", response: whole },
+    );
+    expect(await model.complete({ ...empty, onText })).toMatchObject({
+      content: [{ type: "text", text: "Năm người." }],
+      raw: whole.output,
+      stop: "end",
+      usage: { inputTokens: 12, outputTokens: 3 },
+    });
+    expect(sent[0]).toMatchObject({ stream: true, store: false });
+    expect(seen).toEqual(["Năm ", "người."]);
+
+    const failed = stream({
+      type: "response.failed",
+      response: { error: { message: "overloaded" } },
+    });
+    await expect(failed.model.complete({ ...empty, onText })).rejects.toThrow(
+      "overloaded",
+    );
+    await expect(
+      stream({ type: "response.created" }).model.complete({ ...empty, onText }),
+    ).rejects.toThrow("ended before");
+  });
 });

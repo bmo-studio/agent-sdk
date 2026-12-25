@@ -67,4 +67,22 @@ describe("the Claude model client", () => {
     expect(replayed.map((b) => b.type)).toEqual(["thinking", "tool_use"]);
     expect(bodies[1]!.tools).toBeUndefined();
   });
+
+  it("hands on the text as it arrives", async () => {
+    const [start] = toolTurn;
+    const turn = [
+      start!,
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hel" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "lo" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+      { type: "message_stop" },
+    ];
+    const seen: string[] = [];
+    const model = claude({ apiKey: "test-key", fetch: (async () => sse(turn)) as typeof fetch });
+    const response = await model.complete({ system: "", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: [], maxTokens: 100, onText: (text) => seen.push(text) });
+    expect(seen).toEqual(["Hel", "lo"]);
+    expect(response.content).toEqual([{ type: "text", text: "Hello" }]);
+  });
 });

@@ -382,6 +382,8 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | Method and path | Does |
 | --- | --- |
 | `GET /agent` | the agent's name, channels, schedule settings and the tools a schedule may use |
+| `POST /chat` | with `api.chat` on: answers `{ messages: [{ role, text }] }`, the conversation with the question last, as Server-Sent Events (see Chat); 429 over the hourly limit |
+| `POST /chat/confirmations/:id` | `{ action: "confirm" \| "cancel" }` for a tool call of the chat; returns how the tool ended, or 409 when it was already answered or expired |
 | `GET /prompt` | the system prompt in use, its version and the default from code |
 | `PUT /prompt` | saves `{ text, version }`: `version` is the one the edit started from (409 if it is no longer the latest), `text: null` goes back to the default |
 | `GET /prompt/history` | the saved versions, newest first |
@@ -412,15 +414,37 @@ with the problem per field. Changes are audited as `schedule_change`, `prompt_ch
 
 ### Admin UI
 
-The Cloudflare host serves a page at `/admin` for the schedules (list, create, edit, change a code schedule's prompt, pause, resume, run, delete and
+The Cloudflare host serves a page at `/admin` for talking to the agent (see Chat), for the schedules (list, create, edit, change a code schedule's prompt, pause, resume, run, delete and
 run history), for the tools (turn off or on, add Confirm, change the description, version history), for the MCP servers (add and edit with a form or as JSON, turn their tools on or off, check the connection, remove), for the system prompt (edit, version history, back to the default) and for the model (provider, model, effort, history, back to the deployment's). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
 
+#### Chat
+
+The Chat page talks to the agent directly. It is off by default, because it widens what the admin token gives: whoever
+holds it can then read whatever the agent's tools can read, and confirm what they can write. Turn it on with
+
+```ts
+createWorker(agent, { /* ... */ api: { chat: true } }); // elsewhere: createAdminApi(runtime, { token, chat: true })
+```
+
+- A question gets the prompt, model, tools, step and token limits in use, as in a channel, but `access` does not apply
+  and nothing is posted in a channel. The `schedule_*` tools are left out, since a schedule posts where it was made.
+- `policy.limits.questionsPerHour` is one budget for the whole chat, not per person: everyone shares the token.
+- A tool that needs Confirm shows its preview with Confirm and Cancel. The page can answer only its own, not one that
+  someone asked for in a channel.
+- Tools get `channelId: "admin-chat"` (exported as `ADMIN_CHAT`), no `homeChannelId`, and an asker of `admin:<actor>`.
+  A tool that links to `ctx.channelId` should check for it.
+- The conversation is kept in the page only, until it is reloaded; the audit log has the questions, tool calls and
+  answers. Leaving the page or Stop ends the answer; a tool that is already running still finishes.
+- The events are `text`, `tool_call`, `tool_result`, `confirmation`, `error` and `done` (`ChatEvent`). Text arrives as
+  the model writes it if its `ModelClient` calls `request.onText`, as Claude's and OpenAI's do; otherwise in one piece.
+
 On another host, `createAdminUi({ basePath?, apiBasePath? })` from `@bmo-studio/agent-sdk/admin` returns a handler
 over `Request` and `Response`, like `createAdminApi`.
 
-The source is `admin-ui/` (Preact). `npm install` and `npm ci` build it into `src/admin/assets.generated.ts`, which git
+The source is `admin-ui/` (Preact, except the chat: that is [assistant-ui](https://www.assistant-ui.com) on React, in a
+script that loads when the page is first opened). `npm install` and `npm ci` build it into `src/admin/assets.generated.ts`, which git
 ignores and which bundling the SDK from source needs. After a change run `npm run build:admin-ui`; a test fails when the
 built page is out of date.
 
@@ -429,7 +453,8 @@ built page is out of date.
 - **Model:** implement `ModelClient.complete(request)`: map the neutral messages (text, image URLs, tool
   calls and tool results) to the provider's API, and return text, tool calls, a stop reason and usage.
   Return the provider's own assistant content as `raw` if it must be replayed unchanged (as Claude's
-  thinking blocks are). Nothing else in the SDK depends on the provider.
+  thinking blocks are). If the provider streams, call `request.onText` with each piece of text, and stop on
+  `request.signal`. Nothing else in the SDK depends on the provider.
 - **Channel:** implement `Channel`: `chat()` returns a `ChatApi` (send, edit with buttons, start a
   thread, read history, typing, a private reply to a click), and `session()` turns the platform's
   events into `message` and `click` jobs. A channel whose events come by webhook rather than a socket

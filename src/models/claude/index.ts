@@ -116,7 +116,8 @@ export function claude(options: ClaudeOptions): ModelClient {
         ...(effort ? { output_config: { effort } } : {}),
         cache_control: { type: "ephemeral" },
         ...(fallbacks ? { betas: [FALLBACK_BETA], fallbacks: "default" as const } : {}),
-      });
+      }, request.signal ? { signal: request.signal } : {});
+      if (request.onText) stream.on("text", request.onText);
       const message = await stream.finalMessage();
       const content: AssistantPart[] = [];
       for (const block of message.content) {

@@ -91,9 +91,9 @@ export interface AgentInfo {
   };
 }
 
-export type ScheduleErrorCode = "invalid" | "not_found" | "conflict" | "off" | "check_failed";
+export type ScheduleErrorCode = "invalid" | "not_found" | "conflict" | "off" | "check_failed" | "rate_limited";
 
-/** A refusal the API maps to a status: invalid 422, not_found 404, conflict and off 409. */
+/** A refusal the API maps to a status: invalid 422, not_found 404, conflict and off 409, rate_limited 429. */
 export class ScheduleError extends Error {
   constructor(
     readonly code: ScheduleErrorCode,

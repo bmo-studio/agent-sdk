@@ -25,6 +25,10 @@ export interface ModelRequest {
   messages: ModelMessage[];
   tools: ModelToolSpec[];
   maxTokens: number;
+  /** Takes the answer's text as it arrives. A client that cannot stream may ignore it: the response holds all of it. */
+  onText?: (text: string) => void;
+  /** Stops the call. */
+  signal?: AbortSignal;
 }
 
 export type StopReason = "end" | "tool_calls" | "max_tokens" | "refusal" | "other";
