@@ -269,15 +269,13 @@ API and UI:
 
 ```ts
 prompt: {
-  default: "You answer questions about {{product}}. Tables you can read:\n{{tables}}",
-  variables: { product: "Acme", tables: readableTables() },
+  default: "You answer questions about Acme's product and its users.",
 }
 ```
 
 The `default` is used until someone saves another text. From then on the saved text is used, from the next question
-and across deploys, and changes to `default` have no effect until someone goes back to it. `{{name}}` is replaced by
-that variable from code, so generated parts stay current in an edited prompt. The admin API shows the variables'
-values, so put nothing secret in them.
+and across deploys, and changes to `default` have no effect until someone goes back to it. The admin
+API shows the text, so put nothing secret in it.
 
 Editing the prompt does not change the SDK's own rules, `access`, the tools or the limits. It does change how the
 agent behaves for everyone, so whoever holds the admin token can steer it.
@@ -384,7 +382,7 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | Method and path | Does |
 | --- | --- |
 | `GET /agent` | the agent's name, channels, schedule settings and the tools a schedule may use |
-| `GET /prompt` | the system prompt in use, its version, the default from code and the variables |
+| `GET /prompt` | the system prompt in use, its version and the default from code |
 | `PUT /prompt` | saves `{ text, version }`: `version` is the one the edit started from (409 if it is no longer the latest), `text: null` goes back to the default |
 | `GET /prompt/history` | the saved versions, newest first |
 | `GET /model` | the provider, model and effort in use, their version, the deployment's model, and each provider's key secret and whether it is set |

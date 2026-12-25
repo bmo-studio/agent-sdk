@@ -1,5 +1,4 @@
 import { useEffect, useState } from "preact/hooks";
-import { unknownVariables } from "../src/runtime/prompt.js";
 import { ApiError, type Api, type PromptVersionView } from "./api.js";
 import { formatTime } from "./format.js";
 import { Confirm, messageOf, Page, Panel, Problem, useLoad } from "./ui.js";
@@ -81,7 +80,6 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
     setError(undefined);
     setDraft(next === p.text ? undefined : { text: next, version: draft?.version ?? p.version });
   };
-  const used = new Set(unknownVariables(text, {}));
   const reload = () => Promise.all([prompt.reload(), history.reload()]);
   const save = async () => {
     setBusy(true);
@@ -111,9 +109,6 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
       actions={p.editable && !p.isDefault && <button onClick={() => setResetting(true)}>Use the default</button>}
     >
       {prompt.error && <Problem>{prompt.error}</Problem>}
-      {p.unknownVariables.length > 0 && (
-        <Problem>The agent's code no longer provides {p.unknownVariables.map((name) => `{{${name}}}`).join(", ")}. Remove it from the text.</Problem>
-      )}
       <Panel title="System prompt" hint={p.editable ? "What the agent is told before every question and scheduled run." : "This prompt is fixed in the agent's code. Change it there."}>
         {p.editable ? (
           <form
@@ -161,21 +156,6 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
           </div>
         )}
       </Panel>
-      {p.variables.length > 0 && (
-        <Panel title="Variables" count={p.variables.length} hint="Write these in the text. The agent's code fills them in, so they stay up to date.">
-          <div class="panel-body">
-            {p.variables.map((v) => (
-              <details key={v.name} class="variable">
-                <summary>
-                  <span class="code">{`{{${v.name}}}`}</span>
-                  {!used.has(v.name) && <span class="muted"> Not in the text</span>}
-                </summary>
-                <p class="prompt">{v.value || "(empty)"}</p>
-              </details>
-            ))}
-          </div>
-        </Panel>
-      )}
       {p.editable && (
         <Panel title="Versions" count={history.data?.length}>
           {history.error && <Problem>{history.error}</Problem>}
