@@ -140,8 +140,15 @@ header {
 #menu .group [aria-expanded="true"] .icon {
   transform: rotate(90deg);
 }
+#menu .fold .icon:last-child {
+  margin-left: auto;
+  margin-right: 5px;
+}
+#menu .fold[aria-expanded="true"] .icon:last-child {
+  transform: rotate(90deg);
+}
 #menu .children a {
-  padding-left: 28px;
+  padding-left: 37px;
 }
 button.menu {
   display: none;
@@ -202,6 +209,9 @@ main {
   gap: 12px;
   margin: 12px 0 20px;
 }
+.title > div:first-child {
+  flex: 1 1 420px;
+}
 h1 {
   margin: 0;
   font: 700 34px/1.05 Syne, system-ui, sans-serif;
@@ -215,6 +225,10 @@ h2 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+}
+h1.code {
+  font: 600 26px/1.2 var(--mono);
+  letter-spacing: normal;
 }
 .lead {
   margin-top: 10px;
@@ -304,6 +318,61 @@ a {
 .panel-body {
   padding: 16px;
 }
+.panel-foot {
+  padding: 16px;
+  border-top: 1px solid var(--line);
+}
+.review {
+  display: grid;
+  gap: 16px;
+}
+.review p,
+.review ul {
+  margin: 4px 0 0;
+}
+.review > div > ul:not(.rows) {
+  padding-left: 20px;
+}
+.review .rows li {
+  padding: 12px 0;
+}
+form.panel-body > details .hint {
+  margin-top: 8px;
+}
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  align-items: start;
+  column-gap: 20px;
+}
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+}
+.rows li + li {
+  border-top: 1px solid var(--line);
+}
+.rows li > div {
+  flex: 1 1 320px;
+}
+.inputs {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 16px;
+}
+.inputs dt {
+  color: var(--ink);
+}
 .count {
   padding: 2px 8px;
   border-radius: 99px;
@@ -382,12 +451,12 @@ button.danger {
   color: var(--muted);
   opacity: 1;
 }
-label > input:not([type="checkbox"]),
+label > input:not([type="checkbox"], [type="radio"]),
 label > select,
 label > textarea {
   margin-top: 6px;
 }
-input:not([type="checkbox"]),
+input:not([type="checkbox"], [type="radio"]),
 select,
 textarea {
   display: block;
@@ -425,9 +494,20 @@ input[type="checkbox"] {
   border-radius: 6px;
   appearance: none;
 }
+input[type="checkbox"]:disabled {
+  opacity: 0.4;
+}
 input[type="checkbox"]:checked {
   border-color: var(--accent);
   background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23142547' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center / 14px;
+}
+input[type="radio"] {
+  flex: none;
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
 }
 [aria-invalid="true"] {
   border-color: var(--bad) !important;
@@ -491,6 +571,17 @@ main > .problem {
 .panel > .problem {
   padding: 16px;
 }
+.caution {
+  display: block;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 11%, var(--surface));
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+.ask .caution {
+  margin-top: 12px;
+}
 dialog {
   width: min(680px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
@@ -553,6 +644,21 @@ tbody tr:hover {
   text-decoration: none;
 }
 .item a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.named {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.named a {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+.named a:hover {
   color: var(--accent);
   text-decoration: underline;
 }
@@ -634,6 +740,144 @@ summary {
   background: var(--canvas);
   font: 13px/1.6 var(--mono);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.providers,
+.models {
+  display: grid;
+  gap: 8px;
+}
+.providers {
+  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+  margin-top: 8px;
+}
+.models {
+  gap: 6px;
+  margin-top: 8px;
+}
+button.provider {
+  justify-content: flex-start;
+  gap: 12px;
+  min-height: 64px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: none;
+  text-align: left;
+  font-weight: 400;
+}
+button.provider:hover {
+  background: var(--surface);
+}
+.provider strong {
+  display: block;
+  font-weight: 600;
+}
+.provider > :nth-child(2) {
+  flex: 1;
+}
+.provider .hint {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--canvas);
+}
+.pill {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 13px;
+  font-weight: 600;
+}
+.pill.on {
+  background: color-mix(in srgb, var(--good) 22%, var(--surface));
+  color: var(--good);
+}
+.option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+  cursor: pointer;
+}
+.option .code {
+  flex: 1;
+}
+.option:hover {
+  background: var(--raised);
+}
+button.provider[aria-pressed="true"],
+.option:has(:checked) {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.in-use,
+.done {
+  color: var(--good);
+}
+.in-use {
+  font-size: 12px;
+  font-weight: 500;
+}
+.choices {
+  display: grid;
+  gap: 22px;
+}
+.choices fieldset {
+  gap: 0;
+  padding: 0;
+  border: 0;
+}
+.choices legend {
+  padding: 0;
+  font-weight: 600;
+}
+.choices fieldset .hint,
+.choices fieldset .problem {
+  margin: 4px 0 10px;
+}
+.save {
+  display: grid;
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.save .buttons {
+  align-items: center;
+}
+.connect p {
+  margin: 6px 0 14px;
+}
+.connect .prompt {
+  display: block;
+  margin: 0;
+  padding: 12px 14px;
+}
+.changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.changes li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  padding: 12px 16px;
+}
+.changes li + li {
+  border-top: 1px solid var(--line);
+}
+.changes li > * {
+  flex: 1 1 200px;
   overflow-wrap: anywhere;
 }
 .sign-in {

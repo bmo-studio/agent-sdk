@@ -1,6 +1,8 @@
 export * from "./channel.js";
 export * from "./chat.js";
 export * from "./cron.js";
+export * from "./mcp-service.js";
+export * from "./model-service.js";
 export * from "./prompt.js";
 export * from "./prompt-service.js";
 export * from "./schedule-service.js";
@@ -9,5 +11,6 @@ export * from "./jobs.js";
 export * from "./runtime.js";
 export * from "./schedules.js";
 export * from "./text.js";
+export * from "./tool-service.js";
 export * from "./trigger-service.js";
 export * from "./truncate.js";

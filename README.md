@@ -11,21 +11,21 @@ through a small interface, and the package ships one implementation of each:
 | --- | --- | --- | --- |
 | Channel | `Channel` (inbound session + `ChatApi`) | Discord, over the gateway WebSocket | `@bmo-studio/agent-sdk/channels/discord` |
 | Model | `ModelClient` | Claude, OpenAI | `@bmo-studio/agent-sdk/models/claude`, `@bmo-studio/agent-sdk/models/openai` |
-| Host (runtime) | the eight ports in `ports.ts` | Cloudflare Workers | `@bmo-studio/agent-sdk/hosts/cloudflare` |
+| Host (runtime) | the nine ports in `ports.ts` | Cloudflare Workers | `@bmo-studio/agent-sdk/hosts/cloudflare` |
 
 The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/testing`.
 
 ```
 src/
-  ports.ts            the eight ports a host implements
+  ports.ts            the nine ports a host implements
   admin/              the admin UI as served; its source is admin-ui/ at the root
-  api/                the management REST API (prompt, triggers, schedules), over web-standard Request and Response
+  api/                the management REST API (prompt, triggers, schedules, model, tools, MCP servers), over web-standard Request and Response
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
-  models/             ModelClient, modelFromConfig, models/claude and models/openai
+  models/             ModelClient, switchableModel, modelFromConfig, models/claude and models/openai
   channels/           channels/discord
   hosts/              hosts/cloudflare (and a pg SqlSource shared by hosts)
   toolkits/           sql-readonly, ga4-report, mcp-client
-  store-sql/          one SQLite schema for limits, confirmations, schedules, jobs and audit
+  store-sql/          one SQLite schema for limits, confirmations, schedules, admin settings, jobs and audit
   testing/            fake channel, scripted model, harness, scenario and eval runners
 examples/echo/        a throwaway agent with worker.ts and wrangler.jsonc
 ```
@@ -98,7 +98,7 @@ export const agent = defineAgent({
 - `ga4Report` calls the GA4 Data API `runReport`. It signs the service-account JWT (RS256) with Web
   Crypto, caches the token and asks only for `analytics.readonly`. `credentials` names a secret.
 - `mcpTools` is a Streamable HTTP MCP client over the Services port. It calls `tools/list`, exposes only
-  the `allow` list with the server's own schemas, and sends every allowed tool not listed in `read` through Confirm/Cancel.
+  the `allow` list with the server's own schemas, and sends every allowed tool not listed in `read` through Confirm/Cancel. Admins can add remote servers too, if the code allows it (see MCP servers).
 
 ## Host it
 
@@ -184,7 +184,8 @@ model can read any of the Worker's secrets; tools get only `bindings.secrets`.
   traffic through it, and without it every container start fails.
 - The Worker's own `fetch` answers `/health` and, once the `AGENT_ADMIN_TOKEN` secret holds a token of at least
   32 characters, the management API under `/api/v1` (see Schedules). `createWorker(agent, { api: { tokenSecret,
-  corsOrigins } })` renames the secret or lets a browser UI call it; `api: false` turns it off. With the API comes
+  corsOrigins } })` renames the secret or lets a browser UI call it; `api: false` turns it off. `encryptionKeySecret`
+  renames the `AGENT_ENCRYPTION_KEY` secret (see MCP servers). With the API comes
   the admin UI at `/admin` (see Admin UI); `api: { ui: false }` leaves it out.
 
 ### Discord channel
@@ -217,16 +218,38 @@ model code at all:
 "vars": { "MODEL_PROVIDER": "openai", "MODEL_NAME": "gpt-6-luna", "MODEL_EFFORT": "medium", "MODEL_API_KEY_SECRET": "OPEN_AI_KEY" }
 ```
 
-Effort on OpenAI: `minimal`, `low`, `medium` and `high` pass through as `reasoning_effort`; `xhigh` and
-`max` become `high`. On Claude: `minimal` becomes `low`; the rest pass through. With no effort set,
-Claude uses `medium` and OpenAI sends none, so the model's own default applies.
+Effort on OpenAI passes through as `reasoning.effort` (the current models take no `minimal`). On Claude, `minimal`
+becomes `low`; the rest pass through. With no effort set, Claude uses `medium` and OpenAI sends none, so the
+model's own default applies.
 
-Other hosts call `modelFromConfig(secrets, config)` from `@bmo-studio/agent-sdk/models`, and either
+**Changing it without a deploy.** The config and vars are the *deployment's model*. People can choose another one,
+of either provider, on the admin UI's Model page or through the API:
+
+- The choice is kept in the agent's store with its history. It wins over later changes to the config and vars until
+  someone goes back to the deployment's model.
+- Each question or scheduled run looks the model up once, at its start, and keeps it to the end. A change applies
+  from the next one.
+- The deployment's provider keeps its `apiKeySecret` and `baseURL`. The other one needs its default secret
+  (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`); without it the page shows the command that sets it. Keys are never
+  entered on the page, and the API returns only the secrets' names and whether they are set.
+- Before a choice is saved, the model gets one short request with a tool. If that fails, nothing changes. Going back
+  to the deployment's model skips this.
+- The effort is saved as the provider's own value and sent as it is; "Model default" sends none.
+- The list comes from the provider with the agent's key, newest first, and is kept for an hour. Anthropic's has the
+  models that take images and adaptive thinking, with the effort levels each supports. OpenAI reports no
+  capabilities, so its list goes by name (`gpt-` text models, no dated snapshots) and offers every effort level.
+- If the chosen provider's key is later removed, questions fail until someone fixes it. The agent never switches
+  provider on its own, as that would send its data to another company.
+
+Other hosts pass `switchableModel(secrets, config)` from `@bmo-studio/agent-sdk/models` to `createRuntime`, or
+`modelFromConfig(secrets, config)` for a client that stays as configured. Either
 provider can be built directly: `claude({ apiKey, model?, effort? })` or `openai({ apiKey, model, effort? })`.
-`createWorker` also still takes a function `(secrets) => ModelClient`, for a client of your own.
+`createWorker` also still takes a function `(secrets) => ModelClient`, for a client of your own; the Model page is
+then read-only.
 
 **Claude** (`models/claude`): `claude()` defaults to `claude-opus-5-5` with adaptive thinking, effort `medium`, prompt caching on the
-system prompt and tools, and streaming. Server-side refusal fallbacks (`fallbacks: "default"`) are on;
+system prompt and tools, and streaming. Server-side refusal fallbacks (`fallbacks: "default"`) are on, except
+for Claude Haiku, which has none;
 pass `fallbacks: false` to turn them off.
 
 **OpenAI** (`models/openai`): `openai()` calls the Responses API with `fetch`, so it adds no dependency.
@@ -290,6 +313,69 @@ triggers: [
 - Schedules do not get a trigger's prompt or tools. `access`, the limits and Confirm apply to a trigger's runs as to any other.
 - A tool name the agent does not have is refused by `defineAgent`, or logged on each run when a toolkit could provide it.
 
+## Tools
+
+`defineAgent({ tools })` decides which tools exist and what they do. The admin API and UI can only restrict them, from
+the next question and without a deploy:
+
+- **Turn one off, and on again.** The model no longer gets it, and a Confirm already posted for it no longer runs it. An
+  answer that is already running keeps the tools it started with.
+- **Add Confirm** to a tool that runs at once in code. Confirm that the code requires cannot be removed.
+- **Change the description** the model reads (1,024 characters at most).
+
+Whatever is not changed follows the code, including later changes to it. Settings are kept by tool name: if a tool is
+renamed, the new name starts with the settings in code, and the old settings are listed until someone removes them.
+
+A schedule runs without a tool that is off, and an API or code schedule also without one that now needs Confirm. A run
+left with no tool at all is refused, with the reason in its history. `schedule_create` offers only the tools that are on.
+
+## MCP servers
+
+The admin UI lists the servers of `mcpTools` with their tools, which are changed like any other tool. To also let admins
+add remote servers without a deploy, list the hosts they may be on:
+
+```ts
+defineAgent({
+  // ...
+  mcp: { hosts: ["mcp.example.com"] },
+});
+```
+
+Only Streamable HTTP over HTTPS is supported, on exactly those hosts (no wildcards, addresses or other ports). The host
+is checked when a server is saved and on every request, and redirects are not followed. Servers are added with a form or
+as JSON, which holds all of them:
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
+      "tools": { "search": "auto", "update_page": "confirm" }
+    }
+  }
+}
+```
+
+- **Tools** are named after their server (`docs_search`) and stay off until someone turns them on. Each is `confirm`, the
+  default in the form, or `auto`. `"disabled": true` turns a whole server off and keeps its settings.
+- **Review**: a tool is on only as it was described when someone approved it. If the server changes its description or
+  input schema, it turns off until someone approves it again. A server's list of tools is reused for up to 5 minutes, so
+  a changed tool can stay on that long, and calls go to the server's new version of it.
+- **Tokens** are entered apart from the JSON, which holds a `${NAME}` in every header. They are encrypted (AES-256-GCM)
+  with a key from the `AGENT_ENCRYPTION_KEY` secret, at least 32 random characters such as from `openssl rand -base64 32`;
+  without it, a token cannot be saved. They are never returned, logged or audited, are removed from the server's answers,
+  and go only to the host they were entered for: after moving a server to another host, enter its token again. Changing
+  the key makes the saved tokens unreadable, and they must be entered again.
+- **Failures**: a server that cannot be reached is left out of answers, shows its error on the page, and is tried again
+  after a minute.
+- **Schedules** cannot use these tools. Neither can a [trigger](#triggers), whose tools are only those its code lists; they
+  reach messages in channels that no trigger covers.
+
+What such a server returns goes to the model, and a tool on `auto` runs without anyone confirming it, so approve only hosts
+you trust with what the agent reads.
+
 ## Schedules
 
 A schedule runs a prompt on a timetable and posts the answer in a channel. They are off unless
@@ -337,6 +423,17 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | `POST /triggers/:key/pause`, `/resume` | silences the agent in the trigger's channels, or lets it answer again |
 | `GET /triggers/:key/runs?limit=` | its latest runs, newest first |
 | `GET`, `PUT /triggers/:key/prompt`, `GET /triggers/:key/prompt/history` | the same as `/prompt` for a trigger's prompt |
+| `GET /model` | the provider, model and effort in use, their version, the deployment's model, and each provider's key secret and whether it is set |
+| `PUT /model` | checks and saves `{ choice: { provider, model, effort? }, version }`: 409 as for the prompt, 422 `check_failed` with the provider's message when the check fails; `choice: null` goes back to the deployment's model |
+| `GET /model/options?refresh=true` | each provider's models and effort values, or why its list failed; `refresh` skips the hour's cache |
+| `GET /model/history` | the last 50 changes, newest first |
+| `GET /tools` | the tools in code with their settings and where they are used, settings whose tool is gone (`unused`), and toolkits that did not load (`errors`) |
+| `PUT /tools/:name` | saves `{ enabled, approval, description, version }`; `null` follows the code, `approval` can only add `confirm`, and `version` works as for the prompt. All nulls for a tool that is gone removes its settings |
+| `GET /tools/:name/history` | the saved versions, newest first |
+| `GET /mcp-servers` | the servers in code and added here with their connection and tools, the `config` to edit, its `version` and the approved `hosts`. Tokens show only as a name and a date |
+| `POST /mcp-servers/check` | the same, after asking every server again |
+| `POST /mcp-servers/preview` | what saving would change, the tools it turns on (`review`) with their fingerprints (`reviewed`), and `warnings`; saves nothing |
+| `PUT /mcp-servers` | saves `{ config, secrets?, reviewed?, version }`: `config` holds every added server, `secrets` is `{ server: { NAME: token } }`, and `reviewed` comes from the preview; a new tool saved without it stays off |
 | `GET /schedules` | every schedule, whatever its source |
 | `POST /schedules` | creates one: `{ name, channelId, prompt, tools, cron, timezone?, quiet?, enabled? }` |
 | `POST /schedules/preview` | the next run times of `{ cron, timezone?, count? }` |
@@ -349,14 +446,15 @@ Code schedules can be paused, resumed and run, and their prompt changed (`codePr
 other edit and deleting them is refused (409); chat schedules can be
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
 404 for an unknown schedule or trigger (or when no token is set), 409 for a conflict or when schedules are off, and 422
-with the problem per field. Changes are audited as
-`schedule_change`, `trigger_change` and `prompt_change`.
+with the problem per field. Changes are audited as `schedule_change`, `trigger_change`, `prompt_change`, `model_change`, `tool_change` and `mcp_change`.
 
 ### Admin UI
 
 The Cloudflare host serves a page at `/admin` with the agent's prompt (edit, version history, back to the default), its
-triggers (instructions, runs, pause and resume) and its schedules (list, create, edit, change a code schedule's prompt,
-pause, resume, run, delete and run history). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
+triggers (instructions, runs, pause and resume), its schedules (list, create, edit, change a code schedule's prompt,
+pause, resume, run, delete and run history), its tools (turn off or on, add Confirm, change the description, version
+history), its MCP servers (add and edit with a form or as JSON, turn their tools on or off, check the connection, remove)
+and its model (provider, model, effort, history, back to the deployment's). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
 
@@ -378,7 +476,7 @@ built page is out of date.
   events into `message` and `click` jobs. A channel whose events come by webhook rather than a socket
   (Slack's Events API, for example) would also need the host to route its HTTP requests, which hosts do
   not do yet.
-- **Host:** implement the eight ports and call `createRuntime(agent, deps)`; run `runtime.handle(job)`
+- **Host:** implement the nine ports and call `createRuntime(agent, deps)`; run `runtime.handle(job)`
   for each job and `runtime.tick()` on a schedule. A Node host would reuse `pgSource` and the
   SQLite store used by the tests.
 
@@ -395,13 +493,15 @@ Always on; nothing in `defineAgent` turns them off.
 | Confirm | A tool with `approval: "confirm"` (and every MCP tool not listed in `read`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
 | Triggers | A run gets only its trigger's tools; a paused trigger answers nothing in its channels. |
 | Schedules | Off by default. Runs use only `schedules.tools`, never the schedule tools, at most every `minIntervalMinutes` (chat schedules hourly). A chat schedule (`schedule_create`, itself confirmed) expires after 30 days and counts against its creator's hourly limit; API and code schedules share `maxRunsPerDay` and get no Confirm tools. Every run re-checks its channel against `access`. |
+| Added MCP servers | Off unless the code lists `mcp.hosts`. Requests go only to those hosts, over HTTPS and without redirects. Tools start off, turn off when the server changes them, and are not available to schedules. Tokens are encrypted and sent only to their server's host. |
 | Admin API | Answers nothing until a bearer token of 32+ characters is set; compares it in constant time; the token is not one of the tools' secrets. |
-| Audit | A row for every message, tool call (with arguments), refusal, confirmation and reply, purged after `retentionDays`. |
+| Audit | A row for every message, tool call (with arguments), refusal, confirmation, reply (with its provider and model) and change made through the admin API, purged after `retentionDays`. |
 | Model input | Only the prompt, the thread and tool results. Secrets, ids and configuration stay out of the context. |
 
 ## Ports
 
 `src/ports.ts` defines `ChatConnection`, `JobQueue`, `SqlStore`, `Scheduler`, `SqlSource`, `Services`,
+`Outbound` (optional; `httpsOutbound` builds one from a host's `fetch`, and without it no remote MCP server can be reached),
 `Secrets` and `Tracer` (optional; `noopTracer` by default). A host builds one typed config object;
 nothing else reads the environment. Code outside `src/hosts/` uses only web-standard APIs, `pg`
 (through the `SqlSource` port) and model SDKs: `tsconfig.core.json` has no Node or Workers types, so a

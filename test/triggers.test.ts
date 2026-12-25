@@ -94,6 +94,17 @@ describe("a message trigger", () => {
     expect(plain.tools).toEqual(expect.arrayContaining(all));
   });
 
+  it("follows a tool's settings: off means gone, and an added Confirm asks first", async () => {
+    const settings = { approval: null, description: null, version: 0 };
+    expect((await call("PUT", "/tools/write_note", { ...settings, enabled: false })).status).toBe(200);
+    expect((await call("PUT", "/tools/echo", { ...settings, enabled: null, approval: "confirm" })).status).toBe(200);
+    expect((await ask()).tools).toEqual(["echo"]);
+    expect((await call("GET", "/triggers/chat")).body.tools).toEqual([
+      { name: "echo", approval: "confirm" },
+      { name: "write_note", approval: null },
+    ]);
+  });
+
   it("does not reach a scheduled run", async () => {
     await setup(
       withTriggers([trigger], {
