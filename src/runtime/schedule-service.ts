@@ -89,6 +89,7 @@ export interface AgentInfo {
     maxRunsPerDay: number;
     tools: { name: string; description: string; approval: Tool["approval"] }[];
   };
+  memory: { enabled: boolean };
   /** Days the audit log and run histories are kept. */
   retentionDays: number;
 }
@@ -267,6 +268,7 @@ export function createScheduleService(deps: ScheduleServiceDeps): ScheduleServic
           maxRunsPerDay: settings.maxRunsPerDay ?? DEFAULT_MAX_RUNS_PER_DAY,
           tools: settings.enabled ? (await schedulableTools()).map((t) => ({ name: t.name, description: t.description, approval: t.approval })) : [],
         },
+        memory: { enabled: agent.memory?.enabled === true },
         retentionDays: agent.audit.retentionDays,
       };
     },

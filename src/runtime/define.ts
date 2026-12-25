@@ -124,6 +124,11 @@ export interface AgentDefinition {
   schedules?: ScheduleSettings;
   /** What the agent does when something happens, on top of its prompt. Runs at set times are `schedules`. */
   triggers?: TriggerDefinition[];
+  /**
+   * One memory for the whole agent, off by default. Message runs get a `remember` tool (unless their trigger leaves it
+   * out) and decide themselves what to save; every run reads the notes; people manage them through the admin API.
+   */
+  memory?: { enabled: boolean };
   /** Lets admins add remote MCP servers through the admin API. Leave it out to keep the servers to those in `tools`. */
   mcp?: McpSettings;
   audit: { retentionDays: number };
@@ -147,6 +152,9 @@ function mcpProblems(settings: McpSettings | undefined): string[] {
   return settings.hosts.filter((host) => !isHost(host)).map((host) => `mcp.hosts: ${host} must be a plain host name, such as mcp.example.com`);
 }
 
+/** The built-in tool that saves to the agent's memory. */
+export const REMEMBER = "remember";
+
 /**
  * Instructions and tools for one kind of event, as a schedule has for a time. The run gets the agent's prompt
  * first, then the trigger's. While a trigger is paused, the agent is silent in its channels. A channel no trigger covers is answered with the agent's prompt and all its tools.
@@ -161,7 +169,7 @@ export interface TriggerDefinition {
   channels?: string[];
   /** A string is fixed in code; an `EditablePrompt` can be changed through the admin API. */
   prompt: string | EditablePrompt;
-  /** The only tools a run may use. */
+  /** The only tools a run may use; with `memory` on, list `remember` to let it save notes. */
   tools: string[];
 }
 
@@ -252,7 +260,7 @@ function triggerProblems(definition: AgentDefinition): string[] {
   const covered = new Set<string>();
   // A toolkit's tools, and the schedule tools, are only known at run time.
   const chatSchedules = definition.schedules?.enabled === true && definition.schedules.chat !== false;
-  const names = chatSchedules || definition.tools.some((tool) => tool.kind === "toolkit") ? undefined : new Set(definition.tools.map((tool) => tool.name));
+  const names = chatSchedules || definition.tools.some((tool) => tool.kind === "toolkit") ? undefined : new Set([...definition.tools.map((tool) => tool.name), ...(definition.memory?.enabled ? [REMEMBER] : [])]);
   for (const trigger of definition.triggers ?? []) {
     const where = `trigger ${trigger.key}`;
     if (!KEY.test(trigger.key)) problems.push(`${where}: key must be lowercase letters, digits and dashes`);
@@ -300,6 +308,10 @@ export function defineAgent(definition: AgentDefinition): Agent {
     if (tool.kind !== "tool") continue;
     if (names.has(tool.name)) problems.push(`tool ${tool.name} is listed twice`);
     names.add(tool.name);
+  }
+  if (definition.memory?.enabled) {
+    if (names.has(REMEMBER)) problems.push(`tool ${REMEMBER} is built in when memory is on; rename yours`);
+    if (definition.schedules?.tools.includes(REMEMBER)) problems.push(`schedules.tools: scheduled runs cannot use ${REMEMBER}`);
   }
   problems.push(...scheduleProblems(definition), ...triggerProblems(definition), ...mcpProblems(definition.mcp));
   if (problems.length) throw new Error(`defineAgent(${definition.name}): ${problems.join("; ")}`);

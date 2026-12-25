@@ -19,6 +19,7 @@ export type AuditKind =
   | "model_change"
   | "provider_key_change"
   | "eval_run"
+  | "memory_change"
   | "error";
 
 export interface AuditRow {
@@ -118,6 +119,27 @@ export interface TriggerRun {
   finishedAt: number | null;
   /** The tools it used, the refusal reason or the error. */
   detail: string | null;
+}
+
+export interface ExcerptLine {
+  author: string;
+  fromBot: boolean;
+  text: string;
+}
+
+/** One note of the agent's memory. */
+export interface Note {
+  id: string;
+  text: string;
+  /** Who first wrote it: the agent in a message run, or a person in the admin. */
+  source: "agent" | "admin";
+  version: number;
+  savedAt: number;
+  /** When a person last edited it. */
+  editedAt: number | null;
+  link: string | null;
+  /** The end of the conversation it came from: for people only, never for the model. */
+  excerpt: ExcerptLine[];
 }
 
 export interface PromptVersion {
@@ -369,6 +391,22 @@ function toEvalResult(row: Row): EvalResultRow {
 const EVAL_RUN_COLUMNS =
   "id, status, started_by, provider, model, effort, passed, total, must_pass_failed, started_at, finished_at, input_tokens, output_tokens, error";
 
+function toNote(row: Row): Note {
+  return {
+    id: str(row.id),
+    text: str(row.text),
+    source: str(row.source) as Note["source"],
+    version: num(row.version),
+    savedAt: num(row.saved_at),
+    editedAt: row.edited_at == null ? null : num(row.edited_at),
+    link: row.link == null ? null : str(row.link),
+    excerpt: JSON.parse(str(row.excerpt)) as ExcerptLine[],
+  };
+}
+
+/** Characters in all of an agent's notes. Checked within each write, so that runs at the same time cannot pass the limit together. */
+const NOTES_SIZE = "(SELECT COALESCE(SUM(LENGTH(text)), 0) FROM agent_notes WHERE agent = ?)";
+
 const CONFIRMATION_SELECT = `SELECT c.*, h.home_channel_id
   FROM agent_confirmations c LEFT JOIN agent_confirmation_homes h ON h.agent = c.agent AND h.id = c.id`;
 
@@ -601,6 +639,50 @@ export class AgentStore {
       [this.agent, base + 1, choice?.provider ?? null, choice?.model ?? null, choice?.effort ?? null, createdAt, createdBy, this.agent, base],
     );
     return changes > 0;
+  }
+
+  /** The agent's memory, oldest note first. */
+  async notes(): Promise<Note[]> {
+    return (await this.sql.all("SELECT * FROM agent_notes WHERE agent = ? ORDER BY saved_at, rowid", [this.agent])).map(toNote);
+  }
+
+  async note(id: string): Promise<Note | undefined> {
+    const [row] = await this.sql.all("SELECT * FROM agent_notes WHERE agent = ? AND id = ?", [this.agent, id]);
+    return row ? toNote(row) : undefined;
+  }
+
+  /** Adds a note, or returns false when the memory would grow past `max` characters. */
+  async addNote(note: Omit<Note, "version" | "editedAt">, max: number): Promise<boolean> {
+    const { changes } = await this.sql.run(
+      `INSERT INTO agent_notes (agent, id, text, source, version, saved_at, link, excerpt)
+       SELECT ?, ?, ?, ?, 1, ?, ?, ? WHERE ${NOTES_SIZE} + LENGTH(?) <= ?`,
+      [this.agent, note.id, note.text, note.source, note.savedAt, note.link, JSON.stringify(note.excerpt), this.agent, note.text, max],
+    );
+    return changes > 0;
+  }
+
+  /** The agent replaces its own note, with where the new one came from; false if it changed since, is a person's, or `max` would be passed. */
+  async replaceNote(id: string, version: number, note: Pick<Note, "text" | "savedAt" | "link" | "excerpt">, max: number): Promise<boolean> {
+    const { changes } = await this.sql.run(
+      `UPDATE agent_notes SET text = ?, version = version + 1, saved_at = ?, link = ?, excerpt = ?
+       WHERE agent = ? AND id = ? AND version = ? AND source = 'agent' AND edited_at IS NULL AND ${NOTES_SIZE} - LENGTH(text) + LENGTH(?) <= ?`,
+      [note.text, note.savedAt, note.link, JSON.stringify(note.excerpt), this.agent, id, version, this.agent, note.text, max],
+    );
+    return changes > 0;
+  }
+
+  /** A person edits a note; false if it changed since, or `max` would be passed. */
+  async editNote(id: string, version: number, text: string, at: number, max: number): Promise<boolean> {
+    const { changes } = await this.sql.run(
+      `UPDATE agent_notes SET text = ?, version = version + 1, edited_at = ?
+       WHERE agent = ? AND id = ? AND version = ? AND ${NOTES_SIZE} - LENGTH(text) + LENGTH(?) <= ?`,
+      [text, at, this.agent, id, version, this.agent, text, max],
+    );
+    return changes > 0;
+  }
+
+  async deleteNote(id: string): Promise<boolean> {
+    return (await this.sql.run("DELETE FROM agent_notes WHERE agent = ? AND id = ?", [this.agent, id])).changes > 0;
   }
 
   async auditRows(limit = 1000): Promise<AuditRow[]> {

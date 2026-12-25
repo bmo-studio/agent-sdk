@@ -19,6 +19,7 @@ export type { ChatDecisionView, ChatEvent, ChatInput } from "../runtime/chat-ser
 export type { EvalCaseInfo, EvalModelOption, EvalSnapshot, EvalStartInput } from "../evals/runner.js";
 export type { EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalService, EvalTryView } from "../evals/service.js";
 export type { EvalCheckResult, EvalRunStatus, EvalToolCall, EvalTryCounts, EvalTryStatus } from "../store-sql/index.js";
+export type { MemoryView, NoteInput, NoteUpdate, NoteView } from "../runtime/memory.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
 export type { ConnectionState, HostComponent, HostRole, RuntimeView } from "../runtime/host.js";
 export type { TriggerRunView, TriggerView } from "../runtime/trigger-service.js";
@@ -142,6 +143,7 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET|PUT /model`, `GET /model/options`, `GET /model/history`: the model in use, the ones to choose from and its changes
  * - `PUT|DELETE /model/keys/:provider`: save, replace or remove a provider's API key, which is never returned
  * - `GET /evals` (what can be run), `GET|POST /evals/runs`, `GET /evals/runs/:id`: runs of the agent's evals and their results
+ * - `GET|POST /memory`, `PATCH|DELETE /memory/:id`: the notes in the agent's memory
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
  * the audit log (default "api").
@@ -151,7 +153,7 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
   const origins = new Set(options.corsOrigins ?? []);
   const token = options.token && options.token.length >= MIN_TOKEN_LENGTH ? options.token : undefined;
   if (options.token && !token) options.log?.(`the admin API token is shorter than ${MIN_TOKEN_LENGTH} characters; the API is off`);
-  const { schedules, triggers } = runtime;
+  const { schedules, triggers, memory } = runtime;
 
   function cors(request: Request): Record<string, string> {
     const origin = request.headers.get("origin");
@@ -202,6 +204,16 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
     if (resource === "runtime" && id === undefined) {
       only("GET");
       return json(200, await runtime.host.get());
+    }
+    if (resource === "memory" && action === undefined) {
+      if (id === undefined) {
+        only("GET", "POST");
+        return method === "GET" ? json(200, await memory.list()) : json(201, await memory.add(await readJson(request), actor));
+      }
+      only("PATCH", "DELETE");
+      if (method === "PATCH") return json(200, await memory.update(id, await readJson(request), actor));
+      await memory.remove(id, actor);
+      return json(204, null);
     }
     if (resource === "triggers") {
       if (id === undefined || action === undefined) {

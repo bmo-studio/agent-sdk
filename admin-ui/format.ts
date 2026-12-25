@@ -29,6 +29,8 @@ export function formatTime(iso: string | null, timeZone?: string | null): string
   }).format(new Date(iso));
 }
 
+export const formatDay = (iso: string): string => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(new Date(iso));
+
 export function formatDuration(run: Pick<ScheduleRunView, "startedAt" | "finishedAt">): string {
   if (!run.finishedAt) return "—";
   const seconds = Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000));

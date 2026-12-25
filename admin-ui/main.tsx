@@ -6,6 +6,7 @@ import { ChatSession } from "./chat-session.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
 import { McpPage, McpServerPage } from "./mcp-page.js";
 import { ModelPage } from "./model-page.js";
+import { MemoryPanel } from "./memory-panel.js";
 import { PromptPanel, type PromptDraft } from "./prompt-panel.js";
 import { RuntimePage } from "./runtime-page.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
@@ -483,6 +484,7 @@ const AgentPage = ({ api, info, notify, ...drafts }: PageProps & Drafts) => (
       notify={notify}
       {...drafts}
     />
+    {info.memory.enabled && <MemoryPanel api={api} notify={notify} />}
   </Page>
 );
 
