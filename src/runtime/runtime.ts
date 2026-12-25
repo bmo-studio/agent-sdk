@@ -1,10 +1,11 @@
-import type { ModelClient, ModelMessage, UserPart } from "../models/types.js";
+import type { ModelClient, ModelMessage, SwitchableModel, UserPart } from "../models/types.js";
 import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus } from "../store-sql/index.js";
 import type { ChatApi } from "./chat.js";
 import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
 import { createMcpService, type McpService } from "./mcp-service.js";
+import { createModelService, type ModelService } from "./model-service.js";
 import { createPromptService, type PromptService } from "./prompt-service.js";
 import { createScheduleService, type ScheduleService } from "./schedule-service.js";
 import { SCHEDULE_TOOL_NAMES, scheduleTools } from "./schedules.js";
@@ -13,7 +14,8 @@ import { createToolService, type ToolCatalog, type ToolService } from "./tool-se
 import { DEFAULT_RESULT_LIMITS, renderResult, type ResultLimits } from "./truncate.js";
 
 export interface RuntimeDeps {
-  model: ModelClient;
+  /** A client to use as it is, or a model that people can change through the admin API. */
+  model: ModelClient | SwitchableModel;
   chat: ChatApi;
   store: SqlStore;
   queue: JobQueue;
@@ -44,6 +46,8 @@ export interface Runtime {
   readonly toolSettings: ToolService;
   /** The MCP servers in code and those added through the admin API. */
   readonly mcp: McpService;
+  /** The model in use and its saved changes. */
+  readonly model: ModelService;
 }
 
 export const THREAD_HISTORY = 50;
@@ -90,10 +94,13 @@ interface RunInput {
   replyTo?: string;
   content: UserPart[];
   tools: Tool[];
+  model: ModelClient;
   scheduled: boolean;
   /** Added to the system prompt for this run. */
   rules?: string;
 }
+
+const answeredBy = (model: ModelClient) => ({ ...(model.provider ? { provider: model.provider } : {}), model: model.id });
 
 export function confirmButtonId(action: "confirm" | "cancel", id: string): string {
   return `${BUTTON_PREFIX}:${action}:${id}`;
@@ -269,8 +276,8 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       const remaining = maxTokens - used;
       if (remaining <= 0) return `${lastText}\n\n(I stopped: this question reached its token limit.)`.trim();
       void deps.chat.typing(run.target).catch(() => {});
-      const response = await tracer.span("model", { model: deps.model.id, step }, () =>
-        deps.model.complete({ system, messages, tools: specs, maxTokens: Math.min(MAX_TOKENS_PER_CALL, remaining) }),
+      const response = await tracer.span("model", { model: run.model.id, step }, () =>
+        run.model.complete({ system, messages, tools: specs, maxTokens: Math.min(MAX_TOKENS_PER_CALL, remaining) }),
       );
       used += response.usage.inputTokens + response.usage.outputTokens;
       const text = response.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n").trim();
@@ -338,6 +345,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
 
     const all = await tools();
     try {
+      const model = await models.current();
       const answer = await loop({
         asker: message.author,
         channelId: message.channelId,
@@ -346,10 +354,11 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
         ...(replyTo ? { replyTo } : {}),
         content,
         tools: all,
+        model,
         scheduled: false,
       });
       await say(target, answer, replyTo);
-      await audit("reply", message.author.id, target, { message: message.id, text: answer.slice(0, 4000) });
+      await audit("reply", message.author.id, target, { message: message.id, ...answeredBy(model), text: answer.slice(0, 4000) });
     } catch (error) {
       log(`answer failed: ${String(error)}`);
       await audit("error", message.author.id, target, { message: message.id, error: String(error) });
@@ -473,6 +482,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
         : []),
     ].join("\n");
     try {
+      const model = await models.current();
       const answer = await loop({
         asker,
         channelId: schedule.channelId,
@@ -480,15 +490,16 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
         target: schedule.channelId,
         content,
         tools: runTools,
+        model,
         scheduled: true,
         rules,
       });
       if (schedule.quiet && saysNothingToReport(answer)) {
-        await audit("reply", asker.id, schedule.channelId, { schedule: schedule.id, quiet: true });
+        await audit("reply", asker.id, schedule.channelId, { schedule: schedule.id, ...answeredBy(model), quiet: true });
         return finish("quiet", null);
       }
       await say(schedule.channelId, answer);
-      await audit("reply", asker.id, schedule.channelId, { schedule: schedule.id, text: answer.slice(0, 4000) });
+      await audit("reply", asker.id, schedule.channelId, { schedule: schedule.id, ...answeredBy(model), text: answer.slice(0, 4000) });
       await finish("posted", answer.slice(0, 300));
     } catch (error) {
       await audit("error", asker.id, schedule.channelId, { schedule: schedule.id, error: String(error) });
@@ -496,6 +507,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
   }
 
+  const models = createModelService({ model: deps.model, store, clock: deps.clock, audit });
   const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools: codeTools, audit });
 
   return {
@@ -505,6 +517,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     prompt,
     toolSettings,
     mcp,
+    model: models,
     async handle(job) {
       await store.migrate();
       const key = jobKey(job);

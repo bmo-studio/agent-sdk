@@ -134,7 +134,22 @@ export const MIGRATIONS: { id: number; name: string; statements: string[] }[] = 
     ],
   },
   {
-    // 5 is taken by the hook prompts.
+    id: 5,
+    name: "models",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS agent_models (
+  agent TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  provider TEXT,
+  model TEXT,
+  effort TEXT,
+  created_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL,
+  PRIMARY KEY (agent, version)
+)`,
+    ],
+  },
+  {
     id: 6,
     name: "tool_settings",
     statements: [

@@ -1,5 +1,6 @@
 import type {
   AssistantPart,
+  ListedModel,
   ModelClient,
   ModelMessage,
   ModelRequest,
@@ -7,14 +8,22 @@ import type {
   StopReason,
 } from "../types.js";
 
-export type OpenAiEffort =
-  "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+/** What the current models take; some take fewer. */
+export const OPENAI_EFFORTS = [
+  "none",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+export type OpenAiEffort = (typeof OPENAI_EFFORTS)[number] | "minimal";
 
 export interface OpenAiOptions {
   apiKey: string;
   model: string;
   /** Sent as `reasoning.effort`; left out when unset, so the model's own default applies. */
-  effort?: OpenAiEffort;
+  effort?: OpenAiEffort | null;
   baseURL?: string;
   fetch?: typeof fetch;
   /** Retries after a 429 or 5xx. Default 2. */
@@ -166,6 +175,63 @@ export function fromResponse(response: OpenAiResponse): ModelResponse {
   };
 }
 
+/** A refused request. `detail` is OpenAI's own explanation, without the HTTP status. */
+export class OpenAiError extends Error {
+  readonly detail: string;
+  constructor(
+    readonly status: number,
+    body: string,
+  ) {
+    super(`OpenAI ${status}: ${body.slice(0, 500)}`);
+    let message: unknown;
+    try {
+      message = (JSON.parse(body) as { error?: { message?: unknown } } | null)
+        ?.error?.message;
+    } catch {
+      message = undefined;
+    }
+    this.detail =
+      typeof message === "string" && message ? message : `HTTP ${status}`;
+  }
+}
+
+const NOT_FOR_CHAT =
+  /audio|image|realtime|transcribe|tts|search|instruct|-\d{4}-\d{2}-\d{2}|-\d{4}(-|$)/;
+
+function isShutDown(date: unknown, now: number): boolean {
+  if (typeof date === "number") return date * 1000 <= now;
+  return typeof date === "string" && Date.parse(date) <= now;
+}
+
+/**
+ * The GPT text models the key can use. OpenAI lists no capabilities, so the ids alone tell which are for
+ * audio, images, search and so on; dated snapshots are left out in favor of the name that tracks them.
+ */
+export async function listOpenAiModels(
+  options: Pick<OpenAiOptions, "apiKey" | "baseURL" | "fetch">,
+): Promise<ListedModel[]> {
+  const doFetch = options.fetch ?? ((input, init) => fetch(input, init));
+  const base = (options.baseURL ?? OPENAI_BASE_URL).replace(/\/+$/, "");
+  const response = await doFetch(`${base}/models`, {
+    headers: { authorization: `Bearer ${options.apiKey}` },
+  });
+  if (!response.ok)
+    throw new OpenAiError(response.status, await response.text());
+  const { data } = (await response.json()) as {
+    data: { id: string; created?: number; shutdown_date?: unknown }[];
+  };
+  const now = Date.now();
+  return data
+    .filter(
+      ({ id, shutdown_date }) =>
+        id.startsWith("gpt-") &&
+        !NOT_FOR_CHAT.test(id) &&
+        !isShutDown(shutdown_date, now),
+    )
+    .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
+    .map(({ id }) => ({ id, efforts: null }));
+}
+
 /**
  * An OpenAI model behind the `ModelClient` interface, over the Responses API with `fetch`. Nothing
  * is stored at OpenAI (`store: false`); reasoning comes back encrypted and is replayed with the
@@ -181,6 +247,7 @@ export function openai(options: OpenAiOptions): ModelClient {
 
   return {
     id: options.model,
+    provider: "openai",
     async complete(request: ModelRequest): Promise<ModelResponse> {
       const body = JSON.stringify({
         model: options.model,
@@ -214,8 +281,7 @@ export function openai(options: OpenAiOptions): ModelClient {
           return fromResponse((await response.json()) as OpenAiResponse);
         const retryable = response.status === 429 || response.status >= 500;
         if (!retryable || attempt >= retries) {
-          const detail = (await response.text()).slice(0, 500);
-          throw new Error(`OpenAI ${response.status}: ${detail}`);
+          throw new OpenAiError(response.status, await response.text());
         }
         await response.body?.cancel();
         await new Promise((resolve) =>

@@ -37,6 +37,10 @@ export function formatDuration(run: ScheduleRunView): string {
 
 export const SOURCES: Record<ScheduleView["source"], string> = { code: "In code", api: "Made here", chat: "From chat" };
 
+export const EFFORTS: Record<string, string> = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+
+export const effortText = (effort: string | null): string => (effort === null ? "Model default" : (EFFORTS[effort] ?? effort));
+
 export const STATUSES: Record<ScheduleRunView["status"], string> = {
   running: "Running",
   posted: "Posted",

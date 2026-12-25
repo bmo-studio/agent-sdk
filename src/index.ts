@@ -10,6 +10,7 @@ export type {
   McpConfigVersion,
   McpSecret,
   NewSchedule,
+  ModelVersion,
   PromptVersion,
   Schedule,
   ScheduleChanges,

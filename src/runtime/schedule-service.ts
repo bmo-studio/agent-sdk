@@ -91,7 +91,7 @@ export interface AgentInfo {
   };
 }
 
-export type ScheduleErrorCode = "invalid" | "not_found" | "conflict" | "off";
+export type ScheduleErrorCode = "invalid" | "not_found" | "conflict" | "off" | "check_failed";
 
 /** A refusal the API maps to a status: invalid 422, not_found 404, conflict and off 409. */
 export class ScheduleError extends Error {
