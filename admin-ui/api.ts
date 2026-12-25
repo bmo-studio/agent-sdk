@@ -1,4 +1,5 @@
 import type { ChatDecision, ChatDecisionView, ChatEvent, ChatInput } from "../src/runtime/chat-service.js";
+import type { EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalTryView } from "../src/evals/service.js";
 import type { McpServerJson, McpServersJson } from "../src/runtime/mcp-config.js";
 import type { McpInput, McpPreview, McpServerView, McpView } from "../src/runtime/mcp-service.js";
 import type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../src/runtime/model-service.js";
@@ -8,7 +9,7 @@ import type { ConnectionState, HostRole, RuntimeView } from "../src/runtime/host
 import type { ToolInput, ToolsView, ToolVersionView, ToolView } from "../src/runtime/tool-service.js";
 import type { TriggerRunView, TriggerView } from "../src/runtime/trigger-service.js";
 
-export type { AgentInfo, ConnectionState, HostRole, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView, TriggerRunView, TriggerView };
+export type { AgentInfo, ConnectionState, EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalTryView, HostRole, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView, TriggerRunView, TriggerView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -117,6 +118,15 @@ export function createApi(token: string, onUnauthorized: () => void) {
     saveModel: (choice: ModelInput["choice"], version: number) => call<ModelView>("PUT", "/model", { choice, version }),
     saveProviderKey: (provider: string, key: string) => call<ModelView>("PUT", `/model/keys/${encodeURIComponent(provider)}`, { key }),
     removeProviderKey: (provider: string) => call<ModelView>("DELETE", `/model/keys/${encodeURIComponent(provider)}`),
+    /** `null` when the agent has no evals. */
+    evals: () =>
+      call<EvalOptionsView>("GET", "/evals").catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }),
+    evalRuns: async () => (await call<{ runs: EvalRunView[] }>("GET", "/evals/runs?limit=50")).runs,
+    evalRun: (id: string) => call<EvalRunDetail>("GET", `/evals/runs/${encodeURIComponent(id)}`),
+    startEval: (model?: { provider: string; model: string }) => call<EvalRunDetail>("POST", "/evals/runs", model ? { model } : {}),
     run: (id: string) => call<unknown>("POST", `${at(id)}/run`),
     triggers: async () => (await call<{ triggers: TriggerView[] }>("GET", "/triggers")).triggers,
     trigger: (key: string) => call<TriggerView>("GET", triggerAt(key)),

@@ -1,13 +1,11 @@
 import { useState } from "preact/hooks";
 import { ApiError, type Api, type ModelInput, type ModelVersionView, type ModelView } from "./api.js";
-import { effortText, formatTime } from "./format.js";
+import { effortText, formatTime, sentence } from "./format.js";
 import { Logo } from "./logos.js";
 import { Confirm, messageOf, Page, Panel, Problem, useLoad } from "./ui.js";
 
 type Choice = Required<NonNullable<ModelInput["choice"]>>;
 type Provider = ModelView["providers"][number];
-
-const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 function ProviderRow(props: { provider: Provider; model: string | undefined; selected: boolean; disabled: boolean; onPick: () => void }) {
   const { provider, model, selected } = props;

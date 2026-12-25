@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
 import { ChatPage } from "./chat-page.js";
 import { ChatSession } from "./chat-session.js";
+import { EvalRunPage, EvalsPage } from "./evals-pages.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
 import { McpPage, McpServerPage } from "./mcp-page.js";
 import { ModelPage } from "./model-page.js";
@@ -17,7 +18,7 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-type Section = "agent" | "chat" | "triggers" | "schedules" | "tools" | "mcp" | "model" | "runtime";
+type Section = "agent" | "chat" | "triggers" | "schedules" | "tools" | "mcp" | "evals" | "model" | "runtime";
 
 function useRoute(): { section: Section; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
@@ -29,7 +30,7 @@ function useRoute(): { section: Section; id?: string | undefined } {
   if (hash === "#/chat") return { section: "chat" };
   if (hash === "#/runtime") return { section: "runtime" };
   if (hash === "#/model") return { section: "model" };
-  const [, section, id] = /^#\/(triggers|schedules|tools|mcp)(?:\/(.+))?$/.exec(hash) ?? [];
+  const [, section, id] = /^#\/(triggers|schedules|tools|mcp|evals)(?:\/(.+))?$/.exec(hash) ?? [];
   if (!section) return { section: "agent" };
   try {
     return { section: section as Section, id: id && decodeURIComponent(id) };
@@ -557,6 +558,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
   const { section, id } = useRoute();
   const triggers = useLoad(api.triggers, "triggers");
   const runtime = useLoad(api.runtime, "runtime");
+  const evals = useLoad(api.evals, "evals");
   const [menu, setMenu] = useState(false);
   // Unsaved edits by trigger key, with the system prompt's under "".
   const [drafts, setDrafts] = useState<Record<string, PromptDraft | undefined>>({});
@@ -599,6 +601,12 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
             </a>
             <TriggersMenu section={section} id={id} triggers={triggers.data ?? []} />
             <CapabilitiesMenu section={section} />
+            {evals.data && (
+              <a href="#/evals" aria-current={currentIf(section === "evals")}>
+                <Icon name="evals" />
+                Evals
+              </a>
+            )}
             <a href="#/model" aria-current={currentIf(section === "model")}>
               <Icon name="model" />
               Model
@@ -636,6 +644,12 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
             <ToolPage key={id} name={id} {...page} />
           ) : (
             <ToolsPage key="tools" {...page} />
+          )
+        ) : section === "evals" ? (
+          id ? (
+            <EvalRunPage key={id} id={id} api={api} evals={evals} />
+          ) : (
+            <EvalsPage key="evals" api={api} evals={evals} />
           )
         ) : section === "model" ? (
           <ModelPage api={api} />

@@ -576,6 +576,17 @@ describe("the API", () => {
     expect(runs[0]).toEqual(Object.fromEntries(Object.entries(second).filter(([key]) => key !== "cases" && key !== "snapshot")));
     expect((await s.api("GET", "/evals/runs?limit=1")).body.runs).toHaveLength(1);
   });
+
+  it("says in the list which model and prompt a run had, and how each case went", async () => {
+    const s = setup({ answer: (request) => (request.system.includes("Saved") && request.messages.length > 1 ? reply("no idea") : goodModel(request)) });
+    await s.run();
+    await s.store.savePrompt({ text: "Saved prompt of PM.", createdAt: 1, createdBy: "an" }, 0);
+    s.clock.at += 1000;
+    await s.run({ model: { provider: "openai", model: "small" } });
+    const [changed, first] = (await s.api("GET", "/evals/runs")).body.runs;
+    expect(first).toMatchObject({ live: true, promptVersion: 0, caseTries: [{ name: "counts clubs", tries: { pass: 2, fail: 0 } }, { name: "saves a note", tries: { pass: 2, fail: 0 } }] });
+    expect(changed).toMatchObject({ live: false, promptVersion: 1, tries: { pass: 2, fail: 2 }, caseTries: [{ name: "counts clubs", tries: { pass: 0, fail: 2 } }, { name: "saves a note", tries: { pass: 2, fail: 0 } }] });
+  });
 });
 
 describe("runEvalSuite", () => {

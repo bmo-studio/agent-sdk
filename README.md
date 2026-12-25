@@ -478,7 +478,8 @@ The Cloudflare host serves a page at `/admin` with the agent's prompt (edit, ver
 triggers (instructions, runs, pause and resume), its schedules (list, create, edit, change a code schedule's prompt,
 pause, resume, run, delete and run history), its tools (turn off or on, add Confirm, change the description, version
 history), its MCP servers (add and edit with a form or as JSON, turn their tools on or off, check the connection, remove)
-and its model (provider, model, effort, history, back to the deployment's, and provider keys). Its Runtime page shows where the agent runs,
+and its model (provider, model, effort, history, back to the deployment's, and provider keys). For an agent with [evals](#evals), its
+Evals page starts runs, with another model if people like, and shows their progress, answers and saved setup. Its Runtime page shows where the agent runs,
 whether it is connected and when its clock last ticked, and changes nothing. Its Chat page talks to the agent (see Chat). The UI is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
@@ -510,7 +511,7 @@ built page is out of date.
 
 ## Evals
 
-Evals ask the agent real questions with a real model and check its answers. People start them from the admin API, and
+Evals ask the agent real questions with a real model and check its answers. People start them from the admin UI or API, and
 every run is kept with its results. A suite says what to ask, and what stands in for the outside world:
 
 ```ts
@@ -593,7 +594,8 @@ How it works, on any host:
   about the agent) or `interrupted` (cut off by a deploy or a restart, and not asked again).
 - **Status**: a run is `failed` when a `mustPass` check failed, whatever else happened; else `error` when any try ended in an
   error or was interrupted; else `failed` or `passed`. Checks of a try with an error do not count as must-pass failures, but
-  are shown when there was an answer. `tries` has the counts, so a failed run with errors can be told apart.
+  are shown when there was an answer. `tries` has the counts, so a failed run with errors can be told apart, and `caseTries`
+  has them by case. `live` and `promptVersion` say what the run tested, so runs can be compared without reading each one.
 - **Isolation**: every try has an empty store, a fake chat and fresh `fakes`. The runner is given no live SQL source, service,
   tool secret or added MCP server. Tools must reach the world through their context for this to hold: one that calls `fetch`
   itself is stopped only by its missing secret.

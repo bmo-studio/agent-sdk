@@ -18,7 +18,7 @@ export type { ModelInput, ModelOptionsView, ModelVersionView, ModelView, Provide
 export type { ChatDecisionView, ChatEvent, ChatInput } from "../runtime/chat-service.js";
 export type { EvalCaseInfo, EvalModelOption, EvalSnapshot, EvalStartInput } from "../evals/runner.js";
 export type { EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalService, EvalTryView } from "../evals/service.js";
-export type { EvalCheckResult, EvalRunStatus, EvalToolCall, EvalTryCounts, EvalTryStatus } from "../store-sql/index.js";
+export type { EvalCaseTries, EvalCheckResult, EvalRunStatus, EvalToolCall, EvalTryCounts, EvalTryStatus } from "../store-sql/index.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
 export type { ConnectionState, HostComponent, HostRole, RuntimeView } from "../runtime/host.js";
 export type { TriggerRunView, TriggerView } from "../runtime/trigger-service.js";
