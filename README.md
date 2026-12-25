@@ -19,9 +19,9 @@ The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/test
 src/
   ports.ts            the eight ports a host implements
   admin/              the admin UI as served; its source is admin-ui/ at the root
-  api/                the management REST API (schedules), over web-standard Request and Response
+  api/                the management REST API (schedules, prompt, model), over web-standard Request and Response
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
-  models/             ModelClient, modelFromConfig, models/claude and models/openai
+  models/             ModelClient, switchableModel, modelFromConfig, models/claude and models/openai
   channels/           channels/discord
   hosts/              hosts/cloudflare (and a pg SqlSource shared by hosts)
   toolkits/           sql-readonly, ga4-report, mcp-client
@@ -217,16 +217,38 @@ model code at all:
 "vars": { "MODEL_PROVIDER": "openai", "MODEL_NAME": "gpt-6-luna", "MODEL_EFFORT": "medium", "MODEL_API_KEY_SECRET": "OPEN_AI_KEY" }
 ```
 
-Effort on OpenAI: `minimal`, `low`, `medium` and `high` pass through as `reasoning_effort`; `xhigh` and
-`max` become `high`. On Claude: `minimal` becomes `low`; the rest pass through. With no effort set,
-Claude uses `medium` and OpenAI sends none, so the model's own default applies.
+Effort on OpenAI passes through as `reasoning.effort` (the current models take no `minimal`). On Claude, `minimal`
+becomes `low`; the rest pass through. With no effort set, Claude uses `medium` and OpenAI sends none, so the
+model's own default applies.
 
-Other hosts call `modelFromConfig(secrets, config)` from `@bmo-studio/agent-sdk/models`, and either
+**Changing it without a deploy.** The config and vars are the *deployment's model*. People can choose another one,
+of either provider, on the admin UI's Model page or through the API:
+
+- The choice is kept in the agent's store with its history. It wins over later changes to the config and vars until
+  someone goes back to the deployment's model.
+- Each question or scheduled run looks the model up once, at its start, and keeps it to the end. A change applies
+  from the next one.
+- The deployment's provider keeps its `apiKeySecret` and `baseURL`. The other one needs its default secret
+  (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`); without it the page shows the command that sets it. Keys are never
+  entered on the page, and the API returns only the secrets' names and whether they are set.
+- Before a choice is saved, the model gets one short request with a tool. If that fails, nothing changes. Going back
+  to the deployment's model skips this.
+- The effort is saved as the provider's own value and sent as it is; "Model default" sends none.
+- The list comes from the provider with the agent's key, newest first, and is kept for an hour. Anthropic's has the
+  models that take images and adaptive thinking, with the effort levels each supports. OpenAI reports no
+  capabilities, so its list goes by name (`gpt-` text models, no dated snapshots) and offers every effort level.
+- If the chosen provider's key is later removed, questions fail until someone fixes it. The agent never switches
+  provider on its own, as that would send its data to another company.
+
+Other hosts pass `switchableModel(secrets, config)` from `@bmo-studio/agent-sdk/models` to `createRuntime`, or
+`modelFromConfig(secrets, config)` for a client that stays as configured. Either
 provider can be built directly: `claude({ apiKey, model?, effort? })` or `openai({ apiKey, model, effort? })`.
-`createWorker` also still takes a function `(secrets) => ModelClient`, for a client of your own.
+`createWorker` also still takes a function `(secrets) => ModelClient`, for a client of your own; the Model page is
+then read-only.
 
 **Claude** (`models/claude`): `claude()` defaults to `claude-opus-5-5` with adaptive thinking, effort `medium`, prompt caching on the
-system prompt and tools, and streaming. Server-side refusal fallbacks (`fallbacks: "default"`) are on;
+system prompt and tools, and streaming. Server-side refusal fallbacks (`fallbacks: "default"`) are on, except
+for Claude Haiku, which has none;
 pass `fallbacks: false` to turn them off.
 
 **OpenAI** (`models/openai`): `openai()` calls the Responses API with `fetch`, so it adds no dependency.
@@ -302,6 +324,10 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | `GET /prompt` | the system prompt in use, its version, the default from code and the variables |
 | `PUT /prompt` | saves `{ text, version }`: `version` is the one the edit started from (409 if it is no longer the latest), `text: null` goes back to the default |
 | `GET /prompt/history` | the saved versions, newest first |
+| `GET /model` | the provider, model and effort in use, their version, the deployment's model, and each provider's key secret and whether it is set |
+| `PUT /model` | checks and saves `{ choice: { provider, model, effort? }, version }`: 409 as for the prompt, 422 `check_failed` with the provider's message when the check fails; `choice: null` goes back to the deployment's model |
+| `GET /model/options?refresh=true` | each provider's models and effort values, or why its list failed; `refresh` skips the hour's cache |
+| `GET /model/history` | the last 50 changes, newest first |
 | `GET /schedules` | every schedule, whatever its source |
 | `POST /schedules` | creates one: `{ name, channelId, prompt, tools, cron, timezone?, quiet?, enabled? }` |
 | `POST /schedules/preview` | the next run times of `{ cron, timezone?, count? }` |
@@ -314,12 +340,12 @@ Code schedules can be paused, resumed and run, and their prompt changed (`codePr
 other edit and deleting them is refused (409); chat schedules can be
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
 404 for an unknown schedule (or when no token is set), 409 for a conflict or when schedules are off, and 422
-with the problem per field. Changes are audited as `schedule_change` and `prompt_change`.
+with the problem per field. Changes are audited as `schedule_change`, `prompt_change` and `model_change`.
 
 ### Admin UI
 
 The Cloudflare host serves a page at `/admin` for the schedules (list, create, edit, change a code schedule's prompt, pause, resume, run, delete and
-run history) and for the system prompt (edit, version history, back to the default). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
+run history), for the system prompt (edit, version history, back to the default) and for the model (provider, model, effort, history, back to the deployment's). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
 
@@ -358,7 +384,7 @@ Always on; nothing in `defineAgent` turns them off.
 | Confirm | A tool with `approval: "confirm"` (and every MCP tool not listed in `read`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
 | Schedules | Off by default. Runs use only `schedules.tools`, never the schedule tools, at most every `minIntervalMinutes` (chat schedules hourly). A chat schedule (`schedule_create`, itself confirmed) expires after 30 days and counts against its creator's hourly limit; API and code schedules share `maxRunsPerDay` and get no Confirm tools. Every run re-checks its channel against `access`. |
 | Admin API | Answers nothing until a bearer token of 32+ characters is set; compares it in constant time; the token is not one of the tools' secrets. |
-| Audit | A row for every message, tool call (with arguments), refusal, confirmation and reply, purged after `retentionDays`. |
+| Audit | A row for every message, tool call (with arguments), refusal, confirmation, reply (with its provider and model) and change made through the admin API, purged after `retentionDays`. |
 | Model input | Only the prompt, the thread and tool results. Secrets, ids and configuration stay out of the context. |
 
 ## Ports

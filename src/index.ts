@@ -8,6 +8,7 @@ export type {
   Confirmation,
   ConfirmationStatus,
   NewSchedule,
+  ModelVersion,
   PromptVersion,
   Schedule,
   ScheduleChanges,
