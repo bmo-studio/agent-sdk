@@ -1,9 +1,10 @@
 import type { ModelClient, ModelMessage, UserPart } from "../models/types.js";
-import { noopTracer, type JobQueue, type Scheduler, type Secrets, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
+import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus } from "../store-sql/index.js";
 import type { ChatApi } from "./chat.js";
 import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
+import { createMcpService, type McpService } from "./mcp-service.js";
 import { createPromptService, type PromptService } from "./prompt-service.js";
 import { createScheduleService, type ScheduleService } from "./schedule-service.js";
 import { SCHEDULE_TOOL_NAMES, scheduleTools } from "./schedules.js";
@@ -20,6 +21,10 @@ export interface RuntimeDeps {
   sql: SqlSource;
   services: Services;
   secrets: Secrets;
+  /** Reaches the MCP servers that admins add; needed only with `mcp` in the agent's definition. */
+  outbound?: Outbound;
+  /** Encrypts those servers' tokens in the store: at least 32 random characters. Tools never see it. */
+  encryptionKey?: string | undefined;
   tracer?: Tracer;
   log?: (line: string) => void;
 }
@@ -37,6 +42,8 @@ export interface Runtime {
   readonly prompt: PromptService;
   /** The tools in code and the settings saved for them. */
   readonly toolSettings: ToolService;
+  /** The MCP servers in code and those added through the admin API. */
+  readonly mcp: McpService;
 }
 
 export const THREAD_HISTORY = 50;
@@ -111,18 +118,18 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const tools: ToolCatalog["tools"] = [];
     const errors: ToolCatalog["errors"] = [];
     const names = new Set<string>();
-    const add = (tool: Tool, toolkit: string | null) => {
+    const add = (tool: Tool, toolkit: string | null, mcpServer: string | null) => {
       if (names.has(tool.name)) return log(`tool ${tool.name} is defined twice; the first is kept`);
       names.add(tool.name);
-      tools.push({ tool, toolkit });
+      tools.push({ tool, toolkit, mcpServer });
     };
     for (const entry of agent.tools) {
       if (entry.kind === "tool") {
-        add(entry, null);
+        add(entry, null, null);
         continue;
       }
       try {
-        for (const tool of await entry.load({ services: deps.services, secrets: deps.secrets })) add(tool, entry.name);
+        for (const tool of await entry.load({ services: deps.services, secrets: deps.secrets })) add(tool, entry.name, entry.mcpService ?? null);
       } catch (error) {
         log(`toolkit ${entry.name} did not load: ${String(error)}`);
         await audit("error", null, null, { toolkit: entry.name, error: String(error) });
@@ -144,8 +151,25 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     audit,
   });
 
-  async function tools(): Promise<Tool[]> {
+  const mcp = createMcpService({
+    agent,
+    store,
+    clock: deps.clock,
+    outbound: deps.outbound,
+    encryptionKey: deps.encryptionKey,
+    codeTools: () => toolSettings.list(),
+    codeNames: async () => (await toolSettings.resolve()).map((t) => t.code.name),
+    audit,
+    log,
+  });
+
+  /** The tools in code that are on: all that a schedule can use. */
+  async function codeTools(): Promise<Tool[]> {
     return (await toolSettings.resolve()).filter((t) => t.enabled).map((t) => t.tool);
+  }
+
+  async function tools(): Promise<Tool[]> {
+    return (await Promise.all([codeTools(), mcp.tools()])).flat();
   }
 
   function toolContext(asker: Asker, channelId: string, homeChannelId: string | undefined, scheduled: boolean): ToolContext {
@@ -376,9 +400,9 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     let status: "done" | "failed" = "failed";
     let text: string;
     try {
-      if (!known) throw new Error(`tool ${confirmation.tool} is not available`);
-      if (!known.enabled) throw new Error("the tool was turned off");
-      const { tool } = known;
+      if (known && !known.enabled) throw new Error("the tool was turned off");
+      const tool = known?.tool ?? (await mcp.tools()).find((t) => t.name === confirmation.tool);
+      if (!tool) throw new Error(`tool ${confirmation.tool} is not available`);
       const value = await tracer.span(`tool ${tool.name}`, { tool: tool.name, confirmed: true }, () =>
         tool.run(toolContext(asker, confirmation.channelId, confirmation.homeChannelId ?? undefined, confirmation.scheduled), confirmation.input),
       );
@@ -472,7 +496,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
   }
 
-  const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools, audit });
+  const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools: codeTools, audit });
 
   return {
     agent,
@@ -480,6 +504,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     schedules,
     prompt,
     toolSettings,
+    mcp,
     async handle(job) {
       await store.migrate();
       const key = jobKey(job);

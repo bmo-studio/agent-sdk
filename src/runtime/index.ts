@@ -1,6 +1,7 @@
 export * from "./channel.js";
 export * from "./chat.js";
 export * from "./cron.js";
+export * from "./mcp-service.js";
 export * from "./prompt.js";
 export * from "./prompt-service.js";
 export * from "./schedule-service.js";

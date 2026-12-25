@@ -10,6 +10,7 @@ export type {
   ScheduleView,
 } from "../runtime/schedule-service.js";
 export type { ToolInput, ToolkitError, ToolsView, ToolVersionView, ToolView, UnusedToolSettings } from "../runtime/tool-service.js";
+export type { McpChange, McpInput, McpPreview, McpServerView, McpToolState, McpToolView, McpView } from "../runtime/mcp-service.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
 
 export interface AdminApiOptions {
@@ -90,6 +91,7 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET|PATCH|DELETE /schedules/:id`, `POST /schedules/:id/pause|resume|run`, `GET /schedules/:id/runs`
  * - `GET|PUT /prompt`, `GET /prompt/history`: the system prompt and its saved versions
  * - `GET /tools`, `PUT /tools/:name`, `GET /tools/:name/history`: the tools in code and the settings saved for them
+ * - `GET|PUT /mcp-servers`, `POST /mcp-servers/preview` (what a PUT would change), `POST /mcp-servers/check` (connects again)
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
  * the audit log (default "api").
@@ -149,6 +151,20 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
       if (action === "history") {
         only("GET");
         return json(200, { versions: await runtime.toolSettings.history(id) });
+      }
+    }
+    if (resource === "mcp-servers" && action === undefined) {
+      if (id === undefined) {
+        only("GET", "PUT");
+        return json(200, method === "GET" ? await runtime.mcp.list() : await runtime.mcp.save(await readJson(request), actor));
+      }
+      if (id === "preview") {
+        only("POST");
+        return json(200, await runtime.mcp.preview(await readJson(request)));
+      }
+      if (id === "check") {
+        only("POST");
+        return json(200, await runtime.mcp.list({ fresh: true }));
       }
     }
     if (resource !== "schedules") throw new ScheduleError("not_found", "no such route");

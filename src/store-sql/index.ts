@@ -13,6 +13,7 @@ export type AuditKind =
   | "schedule_change"
   | "prompt_change"
   | "tool_change"
+  | "mcp_change"
   | "error";
 
 export interface AuditRow {
@@ -120,6 +121,24 @@ export interface ToolSettingsVersion extends ToolSettings {
   tool: string;
   /** Counts up from 1 for each tool. */
   version: number;
+  createdAt: number;
+  createdBy: string;
+}
+
+/** The MCP servers added through the admin API, as JSON. It holds the names of tokens, never their values. */
+export interface McpConfigVersion {
+  version: number;
+  config: string;
+  createdAt: number;
+  createdBy: string;
+}
+
+/** An encrypted token, and the only host it may be sent to. */
+export interface McpSecret {
+  server: string;
+  name: string;
+  host: string;
+  sealed: string;
   createdAt: number;
   createdBy: string;
 }
@@ -302,6 +321,49 @@ export class AgentStore {
       ],
     );
     return changes > 0;
+  }
+
+  async latestMcpConfig(): Promise<McpConfigVersion | undefined> {
+    const [row] = await this.sql.all("SELECT version, config, created_at, created_by FROM agent_mcp_configs WHERE agent = ? ORDER BY version DESC LIMIT 1", [this.agent]);
+    return row && { version: num(row.version), config: str(row.config), createdAt: num(row.created_at), createdBy: str(row.created_by) };
+  }
+
+  /** Saves the version after `base`, or returns false when `base` is no longer the latest. */
+  async saveMcpConfig(saved: Omit<McpConfigVersion, "version">, base: number): Promise<boolean> {
+    const { changes } = await this.sql.run(
+      `INSERT OR IGNORE INTO agent_mcp_configs (agent, version, config, created_at, created_by)
+       SELECT ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM agent_mcp_configs WHERE agent = ?) = ?`,
+      [this.agent, base + 1, saved.config, saved.createdAt, saved.createdBy, this.agent, base],
+    );
+    return changes > 0;
+  }
+
+  async mcpSecrets(): Promise<McpSecret[]> {
+    const rows = await this.sql.all("SELECT * FROM agent_mcp_secrets WHERE agent = ?", [this.agent]);
+    return rows.map((row) => ({
+      server: str(row.server),
+      name: str(row.name),
+      host: str(row.host),
+      sealed: str(row.sealed),
+      createdAt: num(row.created_at),
+      createdBy: str(row.created_by),
+    }));
+  }
+
+  async saveMcpSecret(secret: McpSecret): Promise<void> {
+    await this.sql.run("INSERT OR REPLACE INTO agent_mcp_secrets (agent, server, name, host, sealed, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+      this.agent,
+      secret.server,
+      secret.name,
+      secret.host,
+      secret.sealed,
+      secret.createdAt,
+      secret.createdBy,
+    ]);
+  }
+
+  async deleteMcpSecret(server: string, name: string): Promise<void> {
+    await this.sql.run("DELETE FROM agent_mcp_secrets WHERE agent = ? AND server = ? AND name = ?", [this.agent, server, name]);
   }
 
   async auditRows(limit = 1000): Promise<AuditRow[]> {

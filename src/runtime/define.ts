@@ -52,6 +52,8 @@ export interface ToolkitDeps {
 export interface Toolkit {
   readonly kind: "toolkit";
   name: string;
+  /** For the tools of an MCP server: its Services name. The admin UI lists them by server. */
+  mcpService?: string;
   load(deps: ToolkitDeps): Promise<Tool[]>;
 }
 
@@ -120,7 +122,27 @@ export interface AgentDefinition {
     confirmMinutes?: number;
   };
   schedules?: ScheduleSettings;
+  /** Lets admins add remote MCP servers through the admin API. Leave it out to keep the servers to those in `tools`. */
+  mcp?: McpSettings;
   audit: { retentionDays: number };
+}
+
+export interface McpSettings {
+  /** The only hosts an added server may be on, such as "mcp.example.com" (with the port unless it is 443). */
+  hosts: string[];
+}
+
+/** The one rule for which hosts added MCP servers may use: checked on saving and again on every request. */
+export function mcpHostAllowed(settings: McpSettings | undefined, host: string): boolean {
+  return settings !== undefined && settings.hosts.includes(host);
+}
+
+function mcpProblems(settings: McpSettings | undefined): string[] {
+  if (!settings) return [];
+  if (!settings.hosts.length) return ["mcp.hosts is empty"];
+  // A name with a letter in its last part: no address, no "localhost", no wildcard.
+  const isHost = (host: string) => /^([a-z0-9-]+\.)+[a-z0-9-]*[a-z][a-z0-9-]*(:\d+)?$/.test(host) && URL.canParse(`https://${host}`) && new URL(`https://${host}`).host === host;
+  return settings.hosts.filter((host) => !isHost(host)).map((host) => `mcp.hosts: ${host} must be a plain host name, such as mcp.example.com`);
 }
 
 /** A schedule kept in code: the runtime creates, updates and removes it to match on every deploy. */
@@ -235,7 +257,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
     if (names.has(tool.name)) problems.push(`tool ${tool.name} is listed twice`);
     names.add(tool.name);
   }
-  problems.push(...scheduleProblems(definition));
+  problems.push(...scheduleProblems(definition), ...mcpProblems(definition.mcp));
   if (problems.length) throw new Error(`defineAgent(${definition.name}): ${problems.join("; ")}`);
   return Object.freeze({
     ...definition,

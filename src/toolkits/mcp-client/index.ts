@@ -38,33 +38,32 @@ function parseSse(text: string): unknown[] {
   return messages;
 }
 
-/** A Streamable HTTP MCP client that reaches its server only through the Services port. */
-export class McpClient {
+/** A Streamable HTTP MCP client; a subclass says how its messages reach the server. */
+export abstract class McpSession {
   private sessionId?: string;
   private initialized?: Promise<void>;
   private nextId = 1;
 
-  constructor(
-    private readonly services: Services,
-    private readonly service: string,
-    private readonly path = "/mcp",
-  ) {}
+  /** Sends one POST. `method` is the MCP method, such as `tools/call`. */
+  protected abstract send(
+    method: string,
+    headers: Record<string, string>,
+    body: string,
+  ): Promise<Response>;
 
-  private async post(body: unknown): Promise<Response> {
+  private async post(message: {
+    jsonrpc: "2.0";
+    id?: number;
+    method: string;
+    params?: unknown;
+  }): Promise<Response> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
       "mcp-protocol-version": MCP_PROTOCOL_VERSION,
     };
     if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
-    return this.services.fetch(
-      this.service,
-      new Request(`http://${this.service}${this.path}`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-      }),
-    );
+    return this.send(message.method, headers, JSON.stringify(message));
   }
 
   private async rpc(
@@ -160,6 +159,32 @@ export class McpClient {
   }
 }
 
+/** An MCP client that reaches its server only through the Services port. */
+export class McpClient extends McpSession {
+  constructor(
+    private readonly services: Services,
+    private readonly service: string,
+    private readonly path = "/mcp",
+  ) {
+    super();
+  }
+
+  protected send(
+    _method: string,
+    headers: Record<string, string>,
+    body: string,
+  ): Promise<Response> {
+    return this.services.fetch(
+      this.service,
+      new Request(`http://${this.service}${this.path}`, {
+        method: "POST",
+        headers,
+        body,
+      }),
+    );
+  }
+}
+
 export interface McpToolsOptions {
   /** The Services name of the MCP server, such as a container binding. */
   service: string;
@@ -172,12 +197,18 @@ export interface McpToolsOptions {
   prefix?: string;
 }
 
-const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
-function objectCheck(input: unknown): ParseResult {
+export function objectCheck(input: unknown): ParseResult {
   return input !== null && typeof input === "object" && !Array.isArray(input)
     ? { ok: true, value: input }
     : { ok: false, error: "the input must be an object" };
+}
+
+export function objectSchema(info: McpToolInfo): JsonSchema {
+  return info.inputSchema && info.inputSchema.type === "object"
+    ? info.inputSchema
+    : { type: "object", properties: {} };
 }
 
 /** Exposes an allowlist of an MCP server's tools, with their own schemas. The server validates inputs. */
@@ -190,6 +221,7 @@ export function mcpTools(options: McpToolsOptions): Toolkit {
   return {
     kind: "toolkit",
     name: `mcp:${options.service}`,
+    mcpService: options.service,
     async load(deps) {
       const client = new McpClient(
         deps.services,
@@ -204,15 +236,11 @@ export function mcpTools(options: McpToolsOptions): Toolkit {
           ? `${options.prefix}_${info.name}`
           : info.name;
         if (!TOOL_NAME.test(name)) continue;
-        const schema =
-          info.inputSchema && info.inputSchema.type === "object"
-            ? info.inputSchema
-            : { type: "object", properties: {} };
         tools.push({
           kind: "tool",
           name,
           description: (info.description ?? info.name).slice(0, 1024),
-          inputSchema: schema,
+          inputSchema: objectSchema(info),
           approval: read.has(info.name) ? "auto" : "confirm",
           parse: objectCheck,
           run: (_ctx, input) => client.callTool(info.name, input),
