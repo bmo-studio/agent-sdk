@@ -58,7 +58,7 @@ export function Confirm(props: { title: string; action: string; danger?: boolean
   };
   return (
     <Dialog title={props.title} onClose={props.onClose}>
-      <p>{props.children}</p>
+      <p class="ask">{props.children}</p>
       {error && <Problem>{error}</Problem>}
       <div class="buttons end">
         <button type="button" onClick={props.onClose}>
@@ -101,11 +101,12 @@ export const Icon = ({ name, size = 17 }: { name: keyof typeof ICONS; size?: num
 /** The design's fonts only cover Latin-1. Text with other letters (Vietnamese) takes the system font whole, as mixing two within a word looks broken. */
 export const fontFor = (text: string) => (/[^\s\u0020-\u00ff\u2010-\u2026]/.test(text) ? "system" : undefined);
 
-export function Page(props: { title: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
+/** `code` sets the title in the code font; `section` is the menu group a page without a parent sits in. */
+export function Page(props: { title: string; code?: boolean; section?: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
   return (
     <main>
       <nav class="crumbs" aria-label="Breadcrumb">
-        {props.parent ? <a href={props.parent.href}>{props.parent.title}</a> : <span>Workspace</span>}
+        {props.parent ? <a href={props.parent.href}>{props.parent.title}</a> : <span>{props.section ?? "Workspace"}</span>}
         <Icon name="chevron" size={13} />
         <span class={fontFor(props.title)} aria-current="page">
           {props.title}
@@ -113,7 +114,7 @@ export function Page(props: { title: string; parent?: { title: string; href: str
       </nav>
       <div class="title">
         <div>
-          <h1 class={fontFor(props.title)}>{props.title}</h1>
+          <h1 class={props.code ? "code" : fontFor(props.title)}>{props.title}</h1>
           {props.hint && <div class="lead">{props.hint}</div>}
         </div>
         {props.actions && <div class="buttons">{props.actions}</div>}
@@ -138,6 +139,36 @@ export const Panel = (props: { title: string; count?: number | undefined; hint?:
     {props.children}
   </section>
 );
+
+interface Property {
+  type?: string | string[];
+  description?: string;
+  enum?: unknown[];
+}
+
+/** A tool's inputs, as its JSON schema describes them. */
+export function Inputs({ schema }: { schema: Record<string, unknown> }) {
+  const properties = Object.entries((schema.properties ?? {}) as Record<string, Property>);
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  if (!properties.length) return <p class="empty">None.</p>;
+  return (
+    <dl class="inputs">
+      {properties.map(([name, { type, description, enum: options }]) => (
+        <div key={name}>
+          <dt class="code">
+            {name}{" "}
+            <span class="muted">
+              {options ? "choice" : type ? [type].flat().join(" or ") : "any"}
+              {required.has(name) && ", required"}
+            </span>
+          </dt>
+          {description && <dd class={`muted ${fontFor(description) ?? ""}`}>{description}</dd>}
+          {options && <dd class="muted code">{options.map(String).join(", ")}</dd>}
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 export const Enabled = ({ schedule }: { schedule: ScheduleView }) => <span class={`badge ${schedule.enabled ? "on" : ""}`}>{schedule.enabled ? "On" : "Paused"}</span>;
 
