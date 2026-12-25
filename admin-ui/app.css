@@ -526,6 +526,13 @@ form {
 form.editor {
   gap: 12px;
 }
+form.key-form {
+  gap: 14px;
+  max-width: 520px;
+}
+.connect .key-form {
+  margin-top: 12px;
+}
 fieldset {
   display: grid;
   gap: 12px;
@@ -856,11 +863,6 @@ button.provider[aria-pressed="true"],
 }
 .connect p {
   margin: 6px 0 14px;
-}
-.connect .prompt {
-  display: block;
-  margin: 0;
-  padding: 12px 14px;
 }
 .changes {
   margin: 0;

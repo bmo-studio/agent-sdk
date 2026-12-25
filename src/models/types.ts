@@ -58,10 +58,6 @@ export interface ModelChoice {
 export interface ModelProviderInfo {
   id: string;
   name: string;
-  /** The name of the secret that holds the API key. */
-  keySecret: string;
-  /** Whether that secret is set. */
-  connected: boolean;
   /** Every effort value the provider knows; a model may take fewer. */
   efforts: string[];
 }
@@ -72,15 +68,14 @@ export interface ListedModel {
   efforts: string[] | null;
 }
 
-/** A model that can be changed while the agent runs. It holds the API keys, so nothing it returns contains one. */
+/** A model that can be changed while the agent runs, with API keys that people enter in the admin UI. Nothing it returns or throws contains one. */
 export interface SwitchableModel {
   /** The model of the deployment's config and vars. */
   readonly deployment: ModelChoice;
   providers(): ModelProviderInfo[];
-  /** Throws when the provider's key secret is not set. */
-  client(choice: ModelChoice): ModelClient;
+  client(choice: ModelChoice, key: string): ModelClient;
   /** Sends the model one short request with a tool; throws a message fit to show when it does not work. */
-  check(choice: ModelChoice): Promise<void>;
+  check(choice: ModelChoice, key: string): Promise<void>;
   /** The provider's models that suit an agent, newest first; throws a message fit to show. */
-  list(provider: string): Promise<ListedModel[]>;
+  list(provider: string, key: string): Promise<ListedModel[]>;
 }

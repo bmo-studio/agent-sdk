@@ -224,6 +224,20 @@ export const MIGRATIONS: { id: number; name: string; statements: string[] }[] = 
       `CREATE INDEX IF NOT EXISTS agent_trigger_runs_started ON agent_trigger_runs (agent, trigger_key, started_at)`,
     ],
   },
+  {
+    id: 9,
+    name: "provider_keys",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS agent_provider_keys (
+  agent TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  sealed TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL,
+  PRIMARY KEY (agent, provider)
+)`,
+    ],
+  },
 ];
 
 /** The migrations as one SQL file per migration, for `wrangler d1 migrations`. */

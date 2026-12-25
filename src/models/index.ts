@@ -1,7 +1,7 @@
 import type { Secrets } from "../ports.js";
 import { claude, CLAUDE_EFFORTS, DEFAULT_CLAUDE_EFFORT, DEFAULT_CLAUDE_MODEL, listClaudeModels, type ClaudeEffort } from "./claude/index.js";
 import { listOpenAiModels, openai, OPENAI_EFFORTS, type OpenAiEffort } from "./openai/index.js";
-import { providerMessage, withTimeout } from "./provider-message.js";
+import { providerMessage, redactKey, withTimeout } from "./provider-message.js";
 import type { ListedModel, ModelChoice, ModelClient, SwitchableModel } from "./types.js";
 
 export const MODEL_PROVIDERS = ["openai", "claude"] as const;
@@ -17,7 +17,7 @@ export interface ModelConfig {
   /** The provider's model id. Claude defaults to `claude-opus-5-5`; OpenAI needs one. */
   model?: string;
   effort?: ModelEffort;
-  /** The secret holding the API key. Defaults: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`. */
+  /** The secret holding the API key, for `modelFromConfig`. Defaults: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`. */
   apiKeySecret?: string;
   baseURL?: string;
 }
@@ -105,6 +105,13 @@ export function resolveModelConfig(secrets: Secrets, config?: Partial<ModelConfi
   };
 }
 
+/** A failed run is logged and audited, and a provider may quote part of a refused key. */
+function withoutKey(error: unknown, key: string): unknown {
+  const text = String(error);
+  const safe = redactKey(text, key);
+  return safe === text ? error : new Error(safe);
+}
+
 function deploymentChoice(config: ModelConfig): ModelChoice {
   const provider = PROVIDERS[config.provider];
   const model = config.model ?? provider.defaultModel;
@@ -112,66 +119,61 @@ function deploymentChoice(config: ModelConfig): ModelChoice {
   return { provider: config.provider, model, effort: config.effort ? provider.effortFor[config.effort] : provider.defaultEffort };
 }
 
+/** The base URL belongs to the config's own provider only. */
+const baseOf = (config: ModelConfig, provider: string) => (provider === config.provider && config.baseURL ? { baseURL: config.baseURL } : {});
+
+function build(config: ModelConfig, { provider, model, effort }: ModelChoice, options: Pick<ClientOptions, "apiKey" | "fetch" | "retries">): ModelClient {
+  return PROVIDERS[oneOf(MODEL_PROVIDERS, provider, "model provider")].client({ ...options, ...baseOf(config, provider), model, effort });
+}
+
+function guarded(client: ModelClient, key: string): ModelClient {
+  return { ...client, complete: (request) => client.complete(request).catch((error: unknown) => Promise.reject(withoutKey(error, key))) };
+}
+
 /** Builds the `ModelClient` a config names, reading its API key from `secrets`. */
 export function modelFromConfig(secrets: Secrets, config?: Partial<ModelConfig>, options: { fetch?: typeof fetch } = {}): ModelClient {
-  const model = switchableModel(secrets, config, options);
-  return model.client(model.deployment);
+  const resolved = resolveModelConfig(secrets, config);
+  const choice = deploymentChoice(resolved);
+  const apiKey = secrets.require(resolved.apiKeySecret ?? PROVIDERS[resolved.provider].keySecret);
+  return guarded(build(resolved, choice, { ...options, apiKey }), apiKey);
 }
 
 /**
- * The model a config names, which people can change in the admin UI to any model of a provider whose key is set.
- * The config's own provider keeps its key secret and base URL; another one uses its default secret.
+ * The model a config names, which people can change in the admin UI to any model of a provider they entered a key for.
+ * Keys come from there only: of `secrets`, just the `MODEL_*` vars are read, and `apiKeySecret` is not used.
  */
 export function switchableModel(secrets: Secrets, config?: Partial<ModelConfig>, options: { fetch?: typeof fetch } = {}): SwitchableModel {
   const resolved = resolveModelConfig(secrets, config);
   const deployment = deploymentChoice(resolved);
   const doFetch: typeof fetch = options.fetch ?? ((input, init) => fetch(input, init));
 
-  const keySecretOf = (id: ModelProvider) => (id === resolved.provider && resolved.apiKeySecret) || PROVIDERS[id].keySecret;
-  const connection = (id: ModelProvider) => ({
-    apiKey: secrets.require(keySecretOf(id)),
-    ...(id === resolved.provider && resolved.baseURL ? { baseURL: resolved.baseURL } : {}),
-  });
-  function build({ provider, model, effort }: ModelChoice, extra: Pick<ClientOptions, "fetch" | "retries">): ModelClient {
-    const id = oneOf(MODEL_PROVIDERS, provider, "model provider");
-    return PROVIDERS[id].client({ ...connection(id), model, effort, ...extra });
-  }
-  async function showing<T>(provider: string, action: () => Promise<T>): Promise<T> {
-    const id = oneOf(MODEL_PROVIDERS, provider, "model provider");
+  async function showing<T>(id: ModelProvider, key: string, action: () => Promise<T>): Promise<T> {
     try {
       return await action();
     } catch (error) {
       // No `cause`: the provider's own error can quote the key.
       // eslint-disable-next-line preserve-caught-error
-      throw new Error(providerMessage(error, PROVIDERS[id].name, keySecretOf(id), secrets.get(keySecretOf(id))));
+      throw new Error(providerMessage(error, PROVIDERS[id].name, key));
     }
   }
 
   return {
     deployment,
-    providers: () =>
-      MODEL_PROVIDERS.map((id) => ({
-        id,
-        name: PROVIDERS[id].name,
-        keySecret: keySecretOf(id),
-        connected: Boolean(secrets.get(keySecretOf(id))),
-        efforts: [...PROVIDERS[id].efforts],
-      })),
-    client: (choice) => build(choice, { fetch: doFetch }),
-    check: (choice) =>
-      showing(choice.provider, async () => {
-        await build(choice, { fetch: withTimeout(doFetch, CHECK_TIMEOUT_MS), retries: 0 }).complete({
+    providers: () => MODEL_PROVIDERS.map((id) => ({ id, name: PROVIDERS[id].name, efforts: [...PROVIDERS[id].efforts] })),
+    client: (choice, apiKey) => guarded(build(resolved, choice, { apiKey, fetch: doFetch }), apiKey),
+    check: async (choice, apiKey) =>
+      showing(oneOf(MODEL_PROVIDERS, choice.provider, "model provider"), apiKey, async () => {
+        await build(resolved, choice, { apiKey, fetch: withTimeout(doFetch, CHECK_TIMEOUT_MS), retries: 0 }).complete({
           system: "This is a connection test.",
           messages: [{ role: "user", content: [{ type: "text", text: "Reply with OK." }] }],
           tools: [{ name: "ping", description: "Does nothing. Do not call it.", inputSchema: { type: "object", properties: {} } }],
           maxTokens: 256,
         });
       }),
-    list: (provider) =>
-      showing(provider, () => {
-        const id = oneOf(MODEL_PROVIDERS, provider, "model provider");
-        return PROVIDERS[id].list({ ...connection(id), fetch: withTimeout(doFetch, LIST_TIMEOUT_MS) });
-      }),
+    list: async (provider, apiKey) => {
+      const id = oneOf(MODEL_PROVIDERS, provider, "model provider");
+      return showing(id, apiKey, () => PROVIDERS[id].list({ apiKey, ...baseOf(resolved, id), fetch: withTimeout(doFetch, LIST_TIMEOUT_MS) }));
+    },
   };
 }
 

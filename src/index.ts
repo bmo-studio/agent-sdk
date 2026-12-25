@@ -11,6 +11,7 @@ export type {
   McpSecret,
   NewSchedule,
   ModelVersion,
+  ProviderKey,
   PromptVersion,
   Schedule,
   ScheduleChanges,

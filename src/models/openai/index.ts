@@ -236,8 +236,10 @@ export class OpenAiError extends Error {
   }
 }
 
-const NOT_FOR_CHAT =
-  /audio|image|realtime|transcribe|tts|search|instruct|-\d{4}-\d{2}-\d{2}|-\d{4}(-|$)/;
+/** `gpt-6`, `gpt-6.3-astra`: a version and at most one tier name, so no dated snapshots either. */
+const GENERAL = /^gpt-\d+(\.\d+)?(-[a-z]+)?$/;
+const SPECIALIZED =
+  /audio|chat|codex|embed|image|instruct|live|moderation|realtime|search|speech|transcribe|translate|tts|video|vision|voice/;
 
 function isShutDown(date: unknown, now: number): boolean {
   if (typeof date === "number") return date * 1000 <= now;
@@ -245,8 +247,8 @@ function isShutDown(date: unknown, now: number): boolean {
 }
 
 /**
- * The GPT text models the key can use. OpenAI lists no capabilities, so the ids alone tell which are for
- * audio, images, search and so on; dated snapshots are left out in favor of the name that tracks them.
+ * The general GPT models the key can use. OpenAI lists no capabilities, so the ids alone tell which are for
+ * audio, images, code, search and so on. An id of any other shape is left out until it is known to be general.
  */
 export async function listOpenAiModels(
   options: Pick<OpenAiOptions, "apiKey" | "baseURL" | "fetch">,
@@ -265,8 +267,8 @@ export async function listOpenAiModels(
   return data
     .filter(
       ({ id, shutdown_date }) =>
-        id.startsWith("gpt-") &&
-        !NOT_FOR_CHAT.test(id) &&
+        GENERAL.test(id) &&
+        !SPECIALIZED.test(id) &&
         !isShutDown(shutdown_date, now),
     )
     .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))

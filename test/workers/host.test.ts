@@ -146,21 +146,69 @@ describe("the Cloudflare host", () => {
   });
 
   it("lets the admin API change the model on D1 when the host's config names one", async () => {
-    const vars = { ...env, MODEL_PROVIDER: "openai", MODEL_NAME: "gpt-6-luna", OPENAI_API_KEY: "sk-test" };
+    const vars = { ...env, MODEL_PROVIDER: "openai", MODEL_NAME: "gpt-6-luna" };
     const configured = createWorker(echoAgent, { channel: discordChannel({ api: "https://discord.test/api/v10" }), log: () => {} });
-    const send = (method: string, body?: unknown) =>
+    const send = (method: string, body?: unknown, path = "") =>
       configured.fetch(
-        new Request("https://agent/api/v1/model", { method, headers: { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}` }, ...(body ? { body: JSON.stringify(body) } : {}) }),
+        new Request(`https://agent/api/v1/model${path}`, { method, headers: { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}` }, ...(body ? { body: JSON.stringify(body) } : {}) }),
         vars,
         createExecutionContext(),
       );
     expect(await (await send("GET")).json()).toMatchObject({ model: "gpt-6-luna", editable: true, version: 0 });
     expect((await send("PUT", { choice: { provider: "claude", model: "claude-sonnet-5-6" }, version: 0 })).status).toBe(422);
+    vi.stubGlobal("fetch", async () => Response.json({ data: [] }));
+    expect((await send("PUT", { key: "made-up-openai-0123456789" }, "/keys/openai")).status).toBe(200);
     expect(await (await send("PUT", { choice: null, version: 0 })).json()).toMatchObject({ model: "gpt-6-luna", version: 1, isDefault: true });
     expect((await send("PUT", { choice: null, version: 0 })).status).toBe(409);
     const readOnly = await SELF.fetch("https://agent/api/v1/model", { headers: { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}` } });
     expect(await readOnly.json()).toMatchObject({ model: "scripted", editable: false });
+    await env.DB.prepare("DELETE FROM agent_provider_keys").run();
     await env.DB.prepare("DELETE FROM agent_audit").run();
+  });
+
+  it("keeps a provider's key on D1, encrypted with the admin token, for every isolate", async () => {
+    const key = "made-up-anthropic-0123456789";
+    const used: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(new URL(String(input)).hostname).toBe("api.anthropic.com");
+      const headers = new Headers(init?.headers);
+      used.push(headers.get("x-api-key") ?? headers.get("authorization"));
+      return Response.json({ data: [], has_more: false });
+    });
+    const vars = { ...env, MODEL_PROVIDER: "openai", MODEL_NAME: "gpt-6-luna", OPENAI_API_KEY: "never-used" };
+    const isolate = (more: object = {}) => {
+      const copy = createWorker(echoAgent, { channel: discordChannel({ api: "https://discord.test/api/v10" }), log: () => {} });
+      const bindings = { ...vars, ...more };
+      return async (method: string, path = "", body?: unknown) => {
+        const init = { method, headers: { authorization: `Bearer ${bindings.AGENT_ADMIN_TOKEN}` }, ...(body ? { body: JSON.stringify(body) } : {}) };
+        return (await copy.fetch(new Request(`https://agent/api/v1/model${path}`, init), bindings, createExecutionContext())).json();
+      };
+    };
+    const [first, second] = [isolate(), isolate()];
+    expect(await second("GET")).toMatchObject({ providers: [{}, { connected: false }] });
+    expect(await first("PUT", "/keys/claude", { key })).toMatchObject({ providers: [{}, { connected: true }] });
+    expect(await second("GET")).toMatchObject({ providers: [{}, { connected: true }] });
+    expect(used.every((sent) => sent?.includes(key))).toBe(true);
+    const { results } = await env.DB.prepare("SELECT * FROM agent_provider_keys").all();
+    expect(results).toHaveLength(1);
+    expect(JSON.stringify(results)).not.toContain(key);
+    expect(await isolate({ AGENT_ADMIN_TOKEN: "n".repeat(40) })("GET")).toMatchObject({ providers: [{ connected: false }, { connected: false, savedKey: { readable: false } }] });
+    expect(await second("DELETE", "/keys/claude")).toMatchObject({ providers: [{}, { connected: false, savedKey: null }] });
+    expect(await first("GET")).toMatchObject({ providers: [{}, { connected: false }] });
+    await env.DB.prepare("DELETE FROM agent_audit").run();
+  });
+
+  it("reads the key from its secret when there is no admin page to enter it on", async () => {
+    const vars = { ...env, MODEL_PROVIDER: "openai", MODEL_NAME: "gpt-6-luna" };
+    const health = (options: object, bindings: object) =>
+      createWorker(echoAgent, { channel: discordChannel({ api: "https://discord.test/api/v10" }), log: () => {}, ...options }).queue(
+        { queue: "q", messages: [], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>,
+        { ...vars, ...bindings },
+        createExecutionContext(),
+      );
+    await expect(health({ api: false }, {})).rejects.toThrow("missing secret OPENAI_API_KEY");
+    await expect(health({ api: false }, { OPENAI_API_KEY: "made-up" })).resolves.toBeUndefined();
+    await expect(health({}, {})).resolves.toBeUndefined();
   });
 
   it("serves the admin UI, which holds nothing secret", async () => {

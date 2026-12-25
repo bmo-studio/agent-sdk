@@ -162,9 +162,9 @@ export default { fetch: worker.fetch, queue: worker.queue, scheduled: worker.sch
 }
 ```
 
-Secrets (`wrangler secret put`): whatever the channel and model read (here `DISCORD_BOT_TOKEN` and
-`ANTHROPIC_API_KEY`, the Claude provider's default key secret), plus those listed in `bindings.secrets` or used by a container. The channel and
-model can read any of the Worker's secrets; tools get only `bindings.secrets`.
+Secrets (`wrangler secret put`): `AGENT_ADMIN_TOKEN`, whatever the channel reads (here `DISCORD_BOT_TOKEN`), plus those
+listed in `bindings.secrets` or used by a container. The channel and model can read any of the Worker's secrets; tools
+get only `bindings.secrets`. The model's API key is not one of them: enter it on the admin UI's Model page (see Models).
 `examples/echo/wrangler.jsonc` is the annotated version.
 
 ### Cloudflare Workers host
@@ -206,16 +206,16 @@ A model is chosen by data, so switching provider needs no provider code in the a
 | `provider` | `"claude"` or `"openai"` |
 | `model` | the provider's model id; Claude defaults to `claude-opus-5-5`, OpenAI needs one |
 | `effort` | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` or `"max"`, mapped to the provider's nearest |
-| `apiKeySecret` | the secret holding the key; defaults `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` |
+| `apiKeySecret` | the secret holding the key, only for `api: false` and `modelFromConfig`; defaults `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` |
 | `baseURL` | a proxy or compatible endpoint |
 
 The Worker's vars `MODEL_PROVIDER`, `MODEL_NAME`, `MODEL_EFFORT` and `MODEL_API_KEY_SECRET` override
 the config, and leaving `model` out lets them alone choose. When `MODEL_PROVIDER` names another
 provider than the config, only the config's effort carries over. So this deploys on OpenAI with no
-model code at all:
+model code at all, once its key is entered on the Model page:
 
 ```jsonc
-"vars": { "MODEL_PROVIDER": "openai", "MODEL_NAME": "gpt-6-luna", "MODEL_EFFORT": "medium", "MODEL_API_KEY_SECRET": "OPEN_AI_KEY" }
+"vars": { "MODEL_PROVIDER": "openai", "MODEL_NAME": "gpt-6-luna", "MODEL_EFFORT": "medium" }
 ```
 
 Effort on OpenAI passes through as `reasoning.effort` (the current models take no `minimal`). On Claude, `minimal`
@@ -229,17 +229,32 @@ of either provider, on the admin UI's Model page or through the API:
   someone goes back to the deployment's model.
 - Each question or scheduled run looks the model up once, at its start, and keeps it to the end. A change applies
   from the next one.
-- The deployment's provider keeps its `apiKeySecret` and `baseURL`. The other one needs its default secret
-  (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`); without it the page shows the command that sets it. Keys are never
-  entered on the page, and the API returns only the secrets' names and whether they are set.
+- `baseURL` applies to the deployment's provider only.
 - Before a choice is saved, the model gets one short request with a tool. If that fails, nothing changes. Going back
   to the deployment's model skips this.
 - The effort is saved as the provider's own value and sent as it is; "Model default" sends none.
 - The list comes from the provider with the agent's key, newest first, and is kept for an hour. Anthropic's has the
   models that take images and adaptive thinking, with the effort levels each supports. OpenAI reports no
-  capabilities, so its list goes by name (`gpt-` text models, no dated snapshots) and offers every effort level.
-- If the chosen provider's key is later removed, questions fail until someone fixes it. The agent never switches
+  capabilities, so its list goes by name and offers every effort level: `gpt-`, a version and at most one tier name
+  (`gpt-6-luna`), without specialized ones (live, codex, audio, image and so on). `GENERAL` and `SPECIALIZED` in
+  `models/openai` hold the rule. The model in use is always listed.
+- If the chosen provider loses its key, questions fail until someone fixes it. The agent never switches
   provider on its own, as that would send its data to another company.
+
+**Provider keys.** Each provider's API key is entered, replaced and removed on the Model page, and comes from nowhere
+else: key secrets such as `OPENAI_API_KEY` are ignored. **A new agent cannot answer until someone enters a key.** Only a
+Worker with `api: false`, which has no such page, reads its key from `apiKeySecret`.
+
+
+- A key is saved only once the provider lists its models for it. It then applies from the next question in every
+  isolate, with no deploy.
+- The key of the provider in use cannot be removed, only replaced. Removing a key does not revoke it at the provider.
+- Keys are write-only: no response, log, trace or audit row holds one. The page shows who saved it and when. Tools
+  get neither the store nor the key.
+- In the store (`agent_provider_keys`) a key is encrypted with AES-256-GCM and bound to its agent and provider. The
+  encryption key is derived from `AGENT_ENCRYPTION_KEY`, or from the admin token when that is not set. **Changing the
+  secret that encrypted it makes a saved key unreadable:** questions fail until it is entered again.
+  Adding `AGENT_ENCRYPTION_KEY` later does not, but only keys saved from then on use it.
 
 Other hosts pass `switchableModel(secrets, config)` from `@bmo-studio/agent-sdk/models` to `createRuntime`, or
 `modelFromConfig(secrets, config)` for a client that stays as configured. Either
@@ -424,10 +439,12 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | `POST /triggers/:key/pause`, `/resume` | silences the agent in the trigger's channels, or lets it answer again |
 | `GET /triggers/:key/runs?limit=` | its latest runs, newest first |
 | `GET`, `PUT /triggers/:key/prompt`, `GET /triggers/:key/prompt/history` | the same as `/prompt` for a trigger's prompt |
-| `GET /model` | the provider, model and effort in use, their version, the deployment's model, and each provider's key secret and whether it is set |
+| `GET /model` | the provider, model and effort in use, their version, the deployment's model, and for each provider whether it has a usable key, and who saved it and when |
 | `PUT /model` | checks and saves `{ choice: { provider, model, effort? }, version }`: 409 as for the prompt, 422 `check_failed` with the provider's message when the check fails; `choice: null` goes back to the deployment's model |
 | `GET /model/options?refresh=true` | each provider's models and effort values, or why its list failed; `refresh` skips the hour's cache |
 | `GET /model/history` | the last 50 changes, newest first |
+| `PUT /model/keys/:provider` | checks and saves `{ key }`: 422 `check_failed` when the provider refuses it. No call returns a key |
+| `DELETE /model/keys/:provider` | removes a saved key: 409 while its provider is in use |
 | `GET /tools` | the tools in code with their settings and where they are used, settings whose tool is gone (`unused`), and toolkits that did not load (`errors`) |
 | `PUT /tools/:name` | saves `{ enabled, approval, description, version }`; `null` follows the code, `approval` can only add `confirm`, and `version` works as for the prompt. All nulls for a tool that is gone removes its settings |
 | `GET /tools/:name/history` | the saved versions, newest first |
@@ -447,7 +464,7 @@ Code schedules can be paused, resumed and run, and their prompt changed (`codePr
 other edit and deleting them is refused (409); chat schedules can be
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
 404 for an unknown schedule or trigger (or when no token is set), 409 for a conflict or when schedules are off, and 422
-with the problem per field. Changes are audited as `schedule_change`, `trigger_change`, `prompt_change`, `model_change`, `tool_change` and `mcp_change`.
+with the problem per field. Changes are audited as `schedule_change`, `trigger_change`, `prompt_change`, `model_change`, `provider_key_change`, `tool_change` and `mcp_change`.
 
 ### Admin UI
 
@@ -455,7 +472,7 @@ The Cloudflare host serves a page at `/admin` with the agent's prompt (edit, ver
 triggers (instructions, runs, pause and resume), its schedules (list, create, edit, change a code schedule's prompt,
 pause, resume, run, delete and run history), its tools (turn off or on, add Confirm, change the description, version
 history), its MCP servers (add and edit with a form or as JSON, turn their tools on or off, check the connection, remove)
-and its model (provider, model, effort, history, back to the deployment's). Its Runtime page shows where the agent runs,
+and its model (provider, model, effort, history, back to the deployment's, and provider keys). Its Runtime page shows where the agent runs,
 whether it is connected and when its clock last ticked, and changes nothing. Its Chat page talks to the agent (see Chat). The UI is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
