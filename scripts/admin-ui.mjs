@@ -1,4 +1,6 @@
+import { Buffer } from "node:buffer";
 import { readFileSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import { build } from "esbuild";
@@ -13,6 +15,8 @@ export async function generate() {
     entryPoints: { "app.js": "admin-ui/main.tsx", "app.css": "admin-ui/app.css" },
     outdir: "out",
     entryNames: "[name]",
+    assetNames: "[name]-[hash]",
+    loader: { ".woff2": "file" },
     bundle: true,
     minify: true,
     write: false,
@@ -25,7 +29,10 @@ export async function generate() {
     tsconfigRaw: {},
   });
   const text = (extension) => outputFiles.find((file) => file.path.endsWith(extension)).text;
-  const assets = { html: readFileSync(`${root}admin-ui/index.html`, "utf8"), js: text(".js"), css: text(".css") };
+  const fonts = Object.fromEntries(
+    outputFiles.filter((file) => file.path.endsWith(".woff2")).map((file) => [basename(file.path), Buffer.from(file.contents).toString("base64")]),
+  );
+  const assets = { html: readFileSync(`${root}admin-ui/index.html`, "utf8"), js: text(".js"), css: text(".css"), fonts };
   const lines = Object.entries(assets).map(([name, value]) => `export const ${name} = ${JSON.stringify(value)};\n`);
   return `// Generated from admin-ui/ by \`npm run build:admin-ui\`. Do not edit.\n${lines.join("")}`;
 }

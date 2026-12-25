@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { unknownVariables } from "../src/runtime/prompt.js";
 import { ApiError, type Api, type PromptVersionView } from "./api.js";
 import { formatTime } from "./format.js";
-import { Confirm, messageOf, Problem, useLoad } from "./ui.js";
+import { Confirm, messageOf, Page, Panel, Problem, useLoad } from "./ui.js";
 
 /** An unsaved edit. The page's parent holds it, so it survives a look at the schedules. */
 export interface PromptDraft {
@@ -74,7 +74,7 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
   }, [Boolean(draft)]);
 
   const p = prompt.data;
-  if (!p) return <main>{prompt.error ? <Problem>{prompt.error}</Problem> : <p class="muted">Loading the prompt…</p>}</main>;
+  if (!p) return <Page title="Prompt">{prompt.error ? <Problem>{prompt.error}</Problem> : <p class="muted">Loading the prompt…</p>}</Page>;
 
   const text = draft?.text ?? p.text;
   const edit = (next: string) => {
@@ -105,87 +105,81 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
   };
 
   return (
-    <main>
-      <div class="title">
-        <div>
-          <h1>Prompt</h1>
-          <p class="hint">
-            {p.isDefault ? "The default from the agent's code is in use." : `Version ${p.version} is in use, saved ${formatTime(p.updatedAt)} by ${p.updatedBy}.`}
-          </p>
-        </div>
-        {p.editable && !p.isDefault && <button onClick={() => setResetting(true)}>Use the default</button>}
-      </div>
+    <Page
+      title="Prompt"
+      hint={p.isDefault ? "The default from the agent's code is in use." : `Version ${p.version} is in use, saved ${formatTime(p.updatedAt)} by ${p.updatedBy}.`}
+      actions={p.editable && !p.isDefault && <button onClick={() => setResetting(true)}>Use the default</button>}
+    >
       {prompt.error && <Problem>{prompt.error}</Problem>}
       {p.unknownVariables.length > 0 && (
         <Problem>The agent's code no longer provides {p.unknownVariables.map((name) => `{{${name}}}`).join(", ")}. Remove it from the text.</Problem>
       )}
-      {p.editable ? (
-        <form
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault();
-            void save();
-          }}
-        >
-          <label>
-            What the agent is told before every question and scheduled run
+      <Panel title="System prompt" hint={p.editable ? "What the agent is told before every question and scheduled run." : "This prompt is fixed in the agent's code. Change it there."}>
+        {p.editable ? (
+          <form
+            class="panel-body"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
             <textarea
               id="prompt"
               class="code"
+              aria-label="System prompt"
               rows={24}
               value={text}
               aria-invalid={Boolean(error)}
               aria-describedby="prompt-hint"
               onInput={(e) => edit(e.currentTarget.value)}
             />
-          </label>
-          <span id="prompt-hint" class="hint">
-            {text.length.toLocaleString()} of {p.maxLength.toLocaleString()} characters. The agent's safety rules, access list and tools are set in its code and stay as they are.
-          </span>
-          {error && <Problem>{error}</Problem>}
-          <div class="buttons">
-            <button class="primary" disabled={busy || !draft || !text.trim() || text.length > p.maxLength}>
-              Save
-            </button>
-            {draft && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDraft(undefined);
-                  setError(undefined);
-                }}
-              >
-                Discard changes
+            <span id="prompt-hint" class="hint">
+              {text.length.toLocaleString()} of {p.maxLength.toLocaleString()} characters. The agent's safety rules, access list and tools are set in its code and stay as they are.
+            </span>
+            {error && <Problem>{error}</Problem>}
+            <div class="buttons">
+              <button class="primary" disabled={busy || !draft || !text.trim() || text.length > p.maxLength}>
+                Save
               </button>
-            )}
+              {draft && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft(undefined);
+                    setError(undefined);
+                  }}
+                >
+                  Discard changes
+                </button>
+              )}
+            </div>
+          </form>
+        ) : (
+          <div class="panel-body">
+            <p class="prompt">{p.text}</p>
           </div>
-        </form>
-      ) : (
-        <>
-          <p class="muted">This prompt is fixed in the agent's code. Change it there.</p>
-          <p class="prompt">{p.text}</p>
-        </>
-      )}
+        )}
+      </Panel>
       {p.variables.length > 0 && (
-        <>
-          <h2>Variables</h2>
-          <p class="muted">Write these in the text. The agent's code fills them in, so they stay up to date.</p>
-          {p.variables.map((v) => (
-            <details key={v.name} class="variable">
-              <summary>
-                <span class="code">{`{{${v.name}}}`}</span>
-                {!used.has(v.name) && <span class="muted"> Not in the text</span>}
-              </summary>
-              <p class="prompt">{v.value || "(empty)"}</p>
-            </details>
-          ))}
-        </>
+        <Panel title="Variables" count={p.variables.length} hint="Write these in the text. The agent's code fills them in, so they stay up to date.">
+          <div class="panel-body">
+            {p.variables.map((v) => (
+              <details key={v.name} class="variable">
+                <summary>
+                  <span class="code">{`{{${v.name}}}`}</span>
+                  {!used.has(v.name) && <span class="muted"> Not in the text</span>}
+                </summary>
+                <p class="prompt">{v.value || "(empty)"}</p>
+              </details>
+            ))}
+          </div>
+        </Panel>
       )}
       {p.editable && (
-        <>
-          <h2>Versions</h2>
+        <Panel title="Versions" count={history.data?.length}>
           {history.error && <Problem>{history.error}</Problem>}
-          {history.data?.length === 0 && <p class="muted">The prompt has not been changed yet.</p>}
+          {history.data?.length === 0 && <p class="empty">The prompt has not been changed yet.</p>}
           {Boolean(history.data?.length) && (
             <History
               versions={history.data!}
@@ -197,7 +191,7 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
               }}
             />
           )}
-        </>
+        </Panel>
       )}
       {resetting && (
         <Confirm
@@ -214,6 +208,6 @@ export function PromptPage({ api, draft, setDraft, notify }: Props) {
           The agent goes back to the prompt in its code, and follows later changes to it. Your version stays in the list below{draft ? ", but your unsaved changes are lost" : ""}.
         </Confirm>
       )}
-    </main>
+    </Page>
   );
 }
