@@ -37,8 +37,16 @@ function binding<T>(env: Record<string, unknown>, name: string, what: string): T
   return value as T;
 }
 
+/** The agent's own bindings, with the defaults filled in. */
+export const bindingNames = (names: CloudflareBindings) => ({
+  db: names.db ?? "DB",
+  queue: names.queue ?? "JOBS",
+  gateway: names.gateway ?? "GATEWAY",
+});
+
 export function hostConfig(env: unknown, names: CloudflareBindings = {}): HostConfig {
   const e = env as Record<string, unknown>;
+  const own = bindingNames(names);
   const sources: Record<string, string> = {};
   for (const [name, bindingName] of Object.entries(names.sources ?? {})) {
     sources[name] = binding<Hyperdrive>(e, bindingName, "Hyperdrive").connectionString;
@@ -50,9 +58,9 @@ export function hostConfig(env: unknown, names: CloudflareBindings = {}): HostCo
   const strings = Object.fromEntries(Object.entries(e).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   return {
     hostSecrets: secretsFrom(strings),
-    db: binding<D1Database>(e, names.db ?? "DB", "D1"),
-    queue: binding<Queue<Job>>(e, names.queue ?? "JOBS", "queue"),
-    gateway: binding<DurableObjectNamespace>(e, names.gateway ?? "GATEWAY", "Durable Object"),
+    db: binding<D1Database>(e, own.db, "D1"),
+    queue: binding<Queue<Job>>(e, own.queue, "queue"),
+    gateway: binding<DurableObjectNamespace>(e, own.gateway, "Durable Object"),
     sources,
     services,
     secrets: secretsFrom(secrets),

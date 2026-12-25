@@ -330,6 +330,7 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | Method and path | Does |
 | --- | --- |
 | `GET /agent` | the agent's name, channels, retention, schedule settings and the tools a schedule may use |
+| `GET /runtime` | where the agent runs: the host, its channel and components, whether it is connected, and when its clock last ticked |
 | `GET /prompt` | the system prompt in use, its version, the default from code and the variables |
 | `PUT /prompt` | saves `{ text, version }`: `version` is the one the edit started from (409 if it is no longer the latest), `text: null` goes back to the default |
 | `GET /prompt/history` | the saved versions, newest first |
@@ -356,7 +357,8 @@ with the problem per field. Changes are audited as
 
 The Cloudflare host serves a page at `/admin` with the agent's prompt (edit, version history, back to the default), its
 triggers (instructions, runs, pause and resume) and its schedules (list, create, edit, change a code schedule's prompt,
-pause, resume, run, delete and run history). It is on when the admin token is set, and people sign in with that token. The token stays in the browser
+pause, resume, run, delete and run history). Its Runtime page shows where the agent runs, whether it is connected and
+when its clock last ticked, and changes nothing. The UI is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
 
@@ -380,7 +382,10 @@ built page is out of date.
   not do yet.
 - **Host:** implement the eight ports and call `createRuntime(agent, deps)`; run `runtime.handle(job)`
   for each job and `runtime.tick()` on a schedule. A Node host would reuse `pgSource` and the
-  SQLite store used by the tests.
+  SQLite store used by the tests. Pass `host` (a `Host`: kind, label, channel, components and `status()`) to show where the
+  agent runs on the Runtime page. A process cannot tell that it is on a VPS, so take the `label` from its configuration.
+  Component names and bindings are served to whoever holds the admin token: put no secret, address or account id in
+  them, and keep `status()` free of side effects. Without `host` the page says that the host does not report.
 
 ## Guardrails
 

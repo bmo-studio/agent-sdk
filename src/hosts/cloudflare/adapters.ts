@@ -16,7 +16,7 @@ export function d1Store(db: D1Database): SqlStore {
   };
 }
 
-function isNamespace(binding: Fetcher | DurableObjectNamespace): binding is DurableObjectNamespace {
+export function isNamespace(binding: Fetcher | DurableObjectNamespace): binding is DurableObjectNamespace {
   return typeof (binding as DurableObjectNamespace).idFromName === "function";
 }
 

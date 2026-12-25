@@ -35,6 +35,12 @@ export function formatDuration(run: Pick<ScheduleRunView, "startedAt" | "finishe
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
 
+export function formatAgo(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  const [value, unit] = seconds < 60 ? [seconds, "second"] : seconds < 3600 ? [Math.floor(seconds / 60), "minute"] : seconds < 86_400 ? [Math.floor(seconds / 3600), "hour"] : [Math.floor(seconds / 86_400), "day"];
+  return `${value} ${unit}${value === 1 ? "" : "s"} ago`;
+}
+
 export const SOURCES: Record<ScheduleView["source"], string> = { code: "In code", api: "Made here", chat: "From chat" };
 
 export const STATUSES: Record<ScheduleRunView["status"] | TriggerRunView["status"], string> = {

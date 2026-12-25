@@ -11,6 +11,9 @@ import { createRuntime, type Runtime } from "../../runtime/runtime.js";
 import { pgSource } from "../shared/pg.js";
 import { bindingServices, d1Store, durableKeyValue } from "./adapters.js";
 import { hostConfig, type CloudflareBindings } from "./config.js";
+import { cloudflareComponents, hostStatus, type GatewayState } from "./host.js";
+
+const LAST_TICK = "host:lastTickAt";
 
 export interface CreateWorkerOptions {
   /** The chat platform the agent answers on. */
@@ -65,6 +68,13 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
       sql: pgSource(config.sources),
       services: bindingServices(config.services),
       secrets: config.secrets,
+      host: {
+        kind: "cloudflare",
+        label: "Cloudflare Workers",
+        channel: options.channel.name,
+        components: cloudflareComponents(config, options.bindings),
+        status: async () => hostStatus(await (await gatewayStub(env).fetch("https://gateway/status")).json<GatewayState>()),
+      },
       ...(options.tracer ? { tracer: options.tracer } : {}),
       log,
     });
@@ -142,10 +152,13 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
 
     override async fetch(request: Request): Promise<Response> {
       if (new URL(request.url).pathname === "/ensure") {
+        await this.ctx.storage.put(LAST_TICK, Date.now());
         this.forgetLostSocket();
         await this.session.ensure();
       }
-      return Response.json({ status: this.session.status, failure: this.session.failure ?? null, connected: Boolean(this.socket) });
+      const lastTickAt = (await this.ctx.storage.get<number>(LAST_TICK)) ?? null;
+      const state: GatewayState = { status: this.session.status, failure: this.session.failure ?? null, connected: Boolean(this.socket), lastTickAt };
+      return Response.json(state);
     }
 
     override async alarm(): Promise<void> {

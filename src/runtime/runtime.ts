@@ -3,6 +3,7 @@ import { noopTracer, type JobQueue, type Scheduler, type Secrets, type Services,
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus, type TriggerRunStatus } from "../store-sql/index.js";
 import type { ChatApi } from "./chat.js";
 import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
+import { createHostService, type Host, type HostService } from "./host.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
 import { createPromptService, type PromptService } from "./prompt-service.js";
 import { createScheduleService, type ScheduleService } from "./schedule-service.js";
@@ -20,6 +21,8 @@ export interface RuntimeDeps {
   sql: SqlSource;
   services: Services;
   secrets: Secrets;
+  /** Where the agent runs, for the admin API and UI. */
+  host?: Host;
   tracer?: Tracer;
   log?: (line: string) => void;
 }
@@ -36,6 +39,8 @@ export interface Runtime {
   readonly prompt: PromptService;
   /** Message triggers: their state, runs and prompts. */
   readonly triggers: TriggerService;
+  /** Where the agent runs and whether it is connected. */
+  readonly host: HostService;
 }
 
 export const THREAD_HISTORY = 50;
@@ -511,6 +516,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     schedules,
     prompt,
     triggers,
+    host: createHostService({ host: deps.host, clock: deps.clock, log }),
     async handle(job) {
       await store.migrate();
       const key = jobKey(job);

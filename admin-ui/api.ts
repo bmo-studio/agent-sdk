@@ -1,8 +1,9 @@
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
 import type { AgentInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
+import type { ConnectionState, HostRole, RuntimeView } from "../src/runtime/host.js";
 import type { TriggerRunView, TriggerView } from "../src/runtime/trigger-service.js";
 
-export type { AgentInfo, PromptVersionView, PromptView, ScheduleRunView, ScheduleView, TriggerRunView, TriggerView };
+export type { AgentInfo, ConnectionState, HostRole, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, TriggerRunView, TriggerView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -54,6 +55,7 @@ export function createApi(token: string, onUnauthorized: () => void) {
   const at = (id: string) => `/schedules/${encodeURIComponent(id)}`;
   return {
     info: () => call<AgentInfo>("GET", "/agent"),
+    runtime: () => call<RuntimeView>("GET", "/runtime"),
     list: async () => (await call<{ schedules: ScheduleView[] }>("GET", "/schedules")).schedules,
     get: (id: string) => call<ScheduleView>("GET", at(id)),
     runs: async (id: string) => (await call<{ runs: ScheduleRunView[] }>("GET", `${at(id)}/runs?limit=50`)).runs,

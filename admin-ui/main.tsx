@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
 import { PromptPanel, type PromptDraft } from "./prompt-panel.js";
+import { RuntimePage } from "./runtime-page.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
 import { TriggerPage, Triggers } from "./trigger-pages.js";
 import { Confirm, Enabled, Fact, fontFor, Icon, messageOf, Page, Panel, Problem, Status, useLoad } from "./ui.js";
@@ -11,7 +12,7 @@ const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-type Section = "agent" | "triggers" | "schedules";
+type Section = "agent" | "triggers" | "schedules" | "runtime";
 
 function useRoute(): { section: Section; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
@@ -20,6 +21,7 @@ function useRoute(): { section: Section; id?: string | undefined } {
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
   }, []);
+  if (hash === "#/runtime") return { section: "runtime" };
   const [, section, id] = /^#\/(triggers|schedules)(?:\/(.+))?$/.exec(hash) ?? [];
   if (!section) return { section: "agent" };
   try {
@@ -468,13 +470,13 @@ const AgentPage = ({ api, info, notify, ...drafts }: PageProps & Drafts) => (
 /** Triggers and, under it, each message trigger and the schedules. The word is a link; the arrow only shows or hides the rest. */
 function Menu(props: { section: Section; id: string | undefined; triggers: { key: string; name: string }[] }) {
   const { section, id, triggers } = props;
-  const onAgent = section === "agent";
-  const [open, setOpen] = useState(!onAgent);
-  useEffect(() => setOpen(!onAgent), [onAgent]);
+  const inTriggers = section === "triggers" || section === "schedules";
+  const [open, setOpen] = useState(inTriggers);
+  useEffect(() => setOpen(inTriggers), [inTriggers]);
   const current = (is: boolean) => (is ? ("page" as const) : undefined);
   return (
     <>
-      <a href="#/" aria-current={current(onAgent)}>
+      <a href="#/" aria-current={current(section === "agent")}>
         <Icon name="prompt" />
         Agent
       </a>
@@ -497,6 +499,10 @@ function Menu(props: { section: Section; id: string | undefined; triggers: { key
           Schedules
         </a>
       </div>
+      <a href="#/runtime" aria-current={current(section === "runtime")}>
+        <Icon name="runtime" />
+        Runtime
+      </a>
     </>
   );
 }
@@ -506,6 +512,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
   const info = useLoad(api.info, "info");
   const { section, id } = useRoute();
   const triggers = useLoad(api.triggers, "triggers");
+  const runtime = useLoad(api.runtime, "runtime");
   const [menu, setMenu] = useState(false);
   // Unsaved edits by trigger key, with the system prompt's under "".
   const [drafts, setDrafts] = useState<Record<string, PromptDraft | undefined>>({});
@@ -530,6 +537,7 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
           <div>
             <strong>Agent Console</strong>
             <span class="hint">{info.data?.name ?? "…"}</span>
+            {runtime.data?.host && <span class="hint host">{runtime.data.host.label}</span>}
           </div>
           <button class="ghost menu" aria-label="Menu" aria-expanded={menu} aria-controls="menu" onClick={() => setMenu(!menu)}>
             <Icon name="menu" />
@@ -554,6 +562,8 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
           ) : (
             <Triggers key="triggers" {...page} />
           )
+        ) : section === "runtime" ? (
+          <RuntimePage key="runtime" runtime={runtime} />
         ) : id ? (
           <Detail key={id} id={id} {...page} />
         ) : (

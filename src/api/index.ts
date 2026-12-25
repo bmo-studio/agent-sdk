@@ -11,6 +11,7 @@ export type {
   ScheduleView,
 } from "../runtime/schedule-service.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
+export type { ConnectionState, HostComponent, HostRole, RuntimeView } from "../runtime/host.js";
 export type { TriggerRunView, TriggerView } from "../runtime/trigger-service.js";
 
 export interface AdminApiOptions {
@@ -87,6 +88,7 @@ async function readJson(request: Request): Promise<unknown> {
  * The agent's management API, over web-standard Request and Response so any host can serve it:
  *
  * - `GET /agent`: name, channels, schedule settings and the tools a schedule may use
+ * - `GET /runtime`: where the agent runs, its components and whether it is connected
  * - `GET /schedules`, `POST /schedules`, `POST /schedules/preview` (next run times of a cron)
  * - `GET|PATCH|DELETE /schedules/:id`, `POST /schedules/:id/pause|resume|run`, `GET /schedules/:id/runs`
  * - `GET|PUT /prompt`, `GET /prompt/history`: the system prompt and its saved versions
@@ -143,6 +145,10 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
     if (resource === "agent" && id === undefined) {
       only("GET");
       return json(200, await schedules.info());
+    }
+    if (resource === "runtime" && id === undefined) {
+      only("GET");
+      return json(200, await runtime.host.get());
     }
     if (resource === "triggers") {
       if (id === undefined || action === undefined) {
