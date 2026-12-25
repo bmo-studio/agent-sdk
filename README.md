@@ -269,15 +269,13 @@ API and UI:
 
 ```ts
 prompt: {
-  default: "You answer questions about {{product}}. Tables you can read:\n{{tables}}",
-  variables: { product: "Acme", tables: readableTables() },
+  default: "You answer questions about Acme's product and its users.",
 }
 ```
 
 The `default` is used until someone saves another text. From then on the saved text is used, from the next question
-and across deploys, and changes to `default` have no effect until someone goes back to it. `{{name}}` is replaced by
-that variable from code, so generated parts stay current in an edited prompt. The admin API shows the variables'
-values, so put nothing secret in them.
+and across deploys, and changes to `default` have no effect until someone goes back to it. The admin
+API shows the text, so put nothing secret in it.
 
 Editing the prompt does not change the SDK's own rules, `access`, the tools or the limits. It does change how the
 agent behaves for everyone, so whoever holds the admin token can steer it.
@@ -303,7 +301,7 @@ triggers: [
 - `channels` limits a trigger to some of `access.channels`; leave it out for all. A channel has at most one message trigger, and
   one that no trigger covers is answered with the agent's prompt and all its tools. So is every channel of an agent
   without triggers.
-- The prompt is a string or an editable one, with variables, versions and a way back to the default, exactly like
+- The prompt is a string or an editable one, with versions and a way back to the default, exactly like
   [the agent's](#prompt). Everything else about a trigger changes only in code.
 - **Pause** (admin UI or API) makes the agent silent in the trigger's channels: it does not fall back to answering without
   the trigger. Each message it ignores is audited as a `refusal` with reason `paused`. Confirm buttons already posted keep working.
@@ -416,7 +414,7 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | Method and path | Does |
 | --- | --- |
 | `GET /agent` | the agent's name, channels, retention, schedule settings and the tools a schedule may use |
-| `GET /prompt` | the system prompt in use, its version, the default from code and the variables |
+| `GET /prompt` | the system prompt in use, its version and the default from code |
 | `PUT /prompt` | saves `{ text, version }`: `version` is the one the edit started from (409 if it is no longer the latest), `text: null` goes back to the default |
 | `GET /prompt/history` | the saved versions, newest first |
 | `GET /triggers`, `GET /triggers/:key` | the message triggers: channels, tools, whether each is on, and its last run |

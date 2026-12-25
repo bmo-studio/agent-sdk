@@ -523,9 +523,6 @@ form {
 form.editor {
   gap: 12px;
 }
-.variables {
-  margin-top: 16px;
-}
 fieldset {
   display: grid;
   gap: 12px;

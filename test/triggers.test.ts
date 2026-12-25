@@ -13,7 +13,7 @@ const trigger: TriggerDefinition = {
   name: "Chat messages",
   on: "message",
   channels: [CHANNEL],
-  prompt: { default: "Repeat things for {{team}}.", variables: { team: "Lan" } },
+  prompt: { default: "Repeat things for Lan." },
   tools: ["echo", "write_note"],
 };
 const withTriggers = (triggers: TriggerDefinition[], more = {}) =>
@@ -124,11 +124,11 @@ describe("a message trigger", () => {
 describe("a trigger's prompt in the admin API", () => {
   it("applies a change to the next message, across deploys, without touching the agent's prompt", async () => {
     const store = await setup();
-    expect(await call("PUT", "/triggers/chat/prompt", { text: "Shout for {{team}}.", version: 0 })).toMatchObject({ status: 200, body: { version: 1, updatedBy: "Lan" } });
+    expect(await call("PUT", "/triggers/chat/prompt", { text: "Shout for Lan.", version: 0 })).toMatchObject({ status: 200, body: { version: 1, updatedBy: "Lan" } });
     expect((await call("GET", "/prompt")).body).toMatchObject({ version: 0, isDefault: true });
     expect((await h.audit()).find((row) => row.kind === "prompt_change")).toMatchObject({ actorId: "Lan", data: { triggerKey: "chat", version: 1, change: "edited" } });
-    await setup(withTriggers([{ ...trigger, prompt: { default: "New default", variables: { team: "Minh" } } }]), store);
-    expect((await ask()).system).toContain("<task>\nShout for Minh.\n</task>");
+    await setup(withTriggers([{ ...trigger, prompt: { default: "New default" } }]), store);
+    expect((await ask()).system).toContain("<task>\nShout for Lan.\n</task>");
   });
 
   it("keeps each trigger's versions apart, refuses a stale edit and goes back to the default", async () => {
@@ -249,7 +249,6 @@ describe("defineAgent", () => {
     ["a bad key", [{ ...trigger, key: "Chat!" }], /key must be/],
     ["the same key twice", [trigger, { ...trigger, channels: [OTHER] }], /listed twice/],
     ["an empty prompt", [{ ...trigger, prompt: " " }], /prompt is empty/],
-    ["a variable the code does not provide", [{ ...trigger, prompt: { default: "{{missing}}" } }], /missing/],
     ["an unlisted channel", [{ ...trigger, channels: ["123"] }], /123 is not in access.channels/],
     ["two triggers on a channel", [trigger, { key: "all", name: "All", on: "message", prompt: "x", tools: ["echo"] }], /already has a message trigger/],
     ["no tools", [{ ...trigger, tools: [] }], /tools is empty/],
