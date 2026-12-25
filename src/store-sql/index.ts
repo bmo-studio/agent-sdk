@@ -12,6 +12,7 @@ export type AuditKind =
   | "schedule"
   | "schedule_change"
   | "prompt_change"
+  | "trigger_change"
   | "error";
 
 export interface AuditRow {
@@ -85,6 +86,7 @@ export type NewSchedule = Pick<Schedule, "id" | "creatorId" | "creatorName" | "c
 export type ScheduleChanges = Partial<Pick<Schedule, "name" | "channelId" | "homeChannelId" | "prompt" | "tools" | "everyMinutes" | "cron" | "timezone" | "quiet" | "enabled" | "nextRunAt">>;
 
 export type ScheduleRunStatus = "running" | "posted" | "quiet" | "refused" | "failed";
+/** What started a schedule's run: its timetable or "Run now". Not to be confused with the agent's `triggers`. */
 export type ScheduleTrigger = "cron" | "manual";
 
 export interface ScheduleRun {
@@ -96,6 +98,19 @@ export interface ScheduleRun {
   startedAt: number;
   finishedAt: number | null;
   /** The refusal reason, the error, or the start of the posted reply. */
+  detail: string | null;
+}
+
+export type TriggerRunStatus = "running" | "answered" | "refused" | "failed";
+
+/** One message a trigger ran on. */
+export interface TriggerRun {
+  id: string;
+  triggerKey: string;
+  status: TriggerRunStatus;
+  startedAt: number;
+  finishedAt: number | null;
+  /** The tools it used, the refusal reason or the error. */
   detail: string | null;
 }
 
@@ -215,8 +230,11 @@ export class AgentStore {
     ]);
   }
 
-  async prompts(limit: number): Promise<PromptVersion[]> {
-    const rows = await this.sql.all("SELECT version, text, created_at, created_by FROM agent_prompts WHERE agent = ? ORDER BY version DESC LIMIT ?", [this.agent, limit]);
+  /** Saved versions of the system prompt, or of a trigger's prompt, newest first. */
+  async prompts(limit: number, triggerKey?: string): Promise<PromptVersion[]> {
+    const rows = await (triggerKey === undefined
+      ? this.sql.all("SELECT version, text, created_at, created_by FROM agent_prompts WHERE agent = ? ORDER BY version DESC LIMIT ?", [this.agent, limit])
+      : this.sql.all("SELECT version, text, created_at, created_by FROM agent_trigger_prompts WHERE agent = ? AND trigger_key = ? ORDER BY version DESC LIMIT ?", [this.agent, triggerKey, limit]));
     return rows.map((row) => ({
       version: num(row.version),
       text: row.text == null ? null : str(row.text),
@@ -225,18 +243,70 @@ export class AgentStore {
     }));
   }
 
-  async latestPrompt(): Promise<PromptVersion | undefined> {
-    return (await this.prompts(1))[0];
+  async latestPrompt(triggerKey?: string): Promise<PromptVersion | undefined> {
+    return (await this.prompts(1, triggerKey))[0];
   }
 
   /** Saves the version after `base`, or returns false when `base` is no longer the latest. */
-  async savePrompt(prompt: Omit<PromptVersion, "version">, base: number): Promise<boolean> {
-    const { changes } = await this.sql.run(
-      `INSERT OR IGNORE INTO agent_prompts (agent, version, text, created_at, created_by)
+  async savePrompt(prompt: Omit<PromptVersion, "version">, base: number, triggerKey?: string): Promise<boolean> {
+    const values = [base + 1, prompt.text, prompt.createdAt, prompt.createdBy];
+    const { changes } = await (triggerKey === undefined
+      ? this.sql.run(
+          `INSERT OR IGNORE INTO agent_prompts (agent, version, text, created_at, created_by)
        SELECT ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM agent_prompts WHERE agent = ?) = ?`,
-      [this.agent, base + 1, prompt.text, prompt.createdAt, prompt.createdBy, this.agent, base],
-    );
+          [this.agent, ...values, this.agent, base],
+        )
+      : this.sql.run(
+          `INSERT OR IGNORE INTO agent_trigger_prompts (agent, trigger_key, version, text, created_at, created_by)
+       SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COALESCE(MAX(version), 0) FROM agent_trigger_prompts WHERE agent = ? AND trigger_key = ?) = ?`,
+          [this.agent, triggerKey, ...values, this.agent, triggerKey, base],
+        ));
     return changes > 0;
+  }
+
+  /** On unless someone paused it. */
+  async triggerEnabled(key: string): Promise<boolean> {
+    const [row] = await this.sql.all("SELECT enabled FROM agent_trigger_states WHERE agent = ? AND trigger_key = ?", [this.agent, key]);
+    return row ? num(row.enabled) === 1 : true;
+  }
+
+  async setTriggerEnabled(key: string, enabled: boolean, by: string, at: number): Promise<void> {
+    await this.sql.run("INSERT OR REPLACE INTO agent_trigger_states (agent, trigger_key, enabled, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)", [
+      this.agent,
+      key,
+      enabled ? 1 : 0,
+      at,
+      by,
+    ]);
+  }
+
+  async startTriggerRun(run: Pick<TriggerRun, "id" | "triggerKey" | "startedAt">): Promise<void> {
+    await this.sql.run("INSERT INTO agent_trigger_runs (agent, id, trigger_key, status, started_at) VALUES (?, ?, ?, 'running', ?)", [
+      this.agent,
+      run.id,
+      run.triggerKey,
+      run.startedAt,
+    ]);
+  }
+
+  async finishTriggerRun(id: string, status: TriggerRunStatus, detail: string, at: number): Promise<void> {
+    await this.sql.run("UPDATE agent_trigger_runs SET status = ?, finished_at = ?, detail = ? WHERE agent = ? AND id = ?", [status, at, detail.slice(0, 300), this.agent, id]);
+  }
+
+  async triggerRuns(key: string, limit: number): Promise<TriggerRun[]> {
+    const rows = await this.sql.all("SELECT * FROM agent_trigger_runs WHERE agent = ? AND trigger_key = ? ORDER BY started_at DESC, rowid DESC LIMIT ?", [
+      this.agent,
+      key,
+      limit,
+    ]);
+    return rows.map((row) => ({
+      id: str(row.id),
+      triggerKey: str(row.trigger_key),
+      status: str(row.status) as TriggerRunStatus,
+      startedAt: num(row.started_at),
+      finishedAt: row.finished_at == null ? null : num(row.finished_at),
+      detail: row.detail == null ? null : str(row.detail),
+    }));
   }
 
   async auditRows(limit = 1000): Promise<AuditRow[]> {
@@ -260,6 +330,7 @@ export class AgentStore {
     await this.sql.run("DELETE FROM agent_questions WHERE agent = ? AND at < ?", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_confirmations WHERE agent = ? AND created_at < ? AND status <> 'pending'", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_schedule_runs WHERE agent = ? AND started_at < ?", [this.agent, before]);
+    await this.sql.run("DELETE FROM agent_trigger_runs WHERE agent = ? AND started_at < ?", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_confirmation_homes WHERE agent = ? AND id NOT IN (SELECT id FROM agent_confirmations WHERE agent = ?)", [
       this.agent,
       this.agent,

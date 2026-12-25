@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { ScheduleView } from "./api.js";
+import type { ScheduleView, TriggerView } from "./api.js";
 import { STATUSES } from "./format.js";
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -89,6 +89,7 @@ const ICONS = {
   prompt: "M4 5h16M4 10h16M4 15h10M4 20h6",
   schedule: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 3v4M8 3v4M3 10h18M9 15l2 2 4-4",
   search: "M10.5 5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM15 15l5 5",
+  trigger: "M13 3 5 13h6l-1 8 8-10h-6z",
   signOut: "M14 4h5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-5M10 8l-4 4 4 4M6 12h10",
 };
 
@@ -101,14 +102,14 @@ export const Icon = ({ name, size = 17 }: { name: keyof typeof ICONS; size?: num
 /** The design's fonts only cover Latin-1. Text with other letters (Vietnamese) takes the system font whole, as mixing two within a word looks broken. */
 export const fontFor = (text: string) => (/[^\s\u0020-\u00ff\u2010-\u2026]/.test(text) ? "system" : undefined);
 
-export function Page(props: { title: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
+export function Page(props: { title: string; /** The breadcrumb, when it is not the title. */ crumb?: string; parent?: { title: string; href: string }; hint?: ComponentChildren; actions?: ComponentChildren; children?: ComponentChildren }) {
   return (
     <main>
       <nav class="crumbs" aria-label="Breadcrumb">
         {props.parent ? <a href={props.parent.href}>{props.parent.title}</a> : <span>Workspace</span>}
         <Icon name="chevron" size={13} />
-        <span class={fontFor(props.title)} aria-current="page">
-          {props.title}
+        <span class={fontFor(props.crumb ?? props.title)} aria-current="page">
+          {props.crumb ?? props.title}
         </span>
       </nav>
       <div class="title">
@@ -139,7 +140,14 @@ export const Panel = (props: { title: string; count?: number | undefined; hint?:
   </section>
 );
 
-export const Enabled = ({ schedule }: { schedule: ScheduleView }) => <span class={`badge ${schedule.enabled ? "on" : ""}`}>{schedule.enabled ? "On" : "Paused"}</span>;
+export const Enabled = ({ enabled }: { enabled: boolean }) => <span class={`badge ${enabled ? "on" : ""}`}>{enabled ? "On" : "Paused"}</span>;
 
-export const Status = ({ status }: { status: ScheduleView["lastStatus"] }) =>
+export const Status = ({ status }: { status: ScheduleView["lastStatus"] | TriggerView["lastStatus"] }) =>
   status ? <span class={`badge ${status}`}>{STATUSES[status]}</span> : <span class="muted">Not run yet</span>;
+
+export const Fact = (props: { label: string; children: ComponentChildren }) => (
+  <div>
+    <dt>{props.label}</dt>
+    <dd>{props.children}</dd>
+  </div>
+);

@@ -1,3 +1,4 @@
+import type { PromptService } from "../runtime/prompt-service.js";
 import type { Runtime } from "../runtime/runtime.js";
 import { ScheduleError, type ScheduleErrorCode } from "../runtime/schedule-service.js";
 
@@ -10,6 +11,7 @@ export type {
   ScheduleView,
 } from "../runtime/schedule-service.js";
 export type { PromptInput, PromptVersionView, PromptView } from "../runtime/prompt-service.js";
+export type { TriggerRunView, TriggerView } from "../runtime/trigger-service.js";
 
 export interface AdminApiOptions {
   /** The bearer token callers must send; the API answers nothing without one of at least 32 characters. */
@@ -88,6 +90,8 @@ async function readJson(request: Request): Promise<unknown> {
  * - `GET /schedules`, `POST /schedules`, `POST /schedules/preview` (next run times of a cron)
  * - `GET|PATCH|DELETE /schedules/:id`, `POST /schedules/:id/pause|resume|run`, `GET /schedules/:id/runs`
  * - `GET|PUT /prompt`, `GET /prompt/history`: the system prompt and its saved versions
+ * - `GET /triggers`, `GET /triggers/:key`, `POST /triggers/:key/pause|resume`, `GET /triggers/:key/runs`: message triggers
+ * - `GET|PUT /triggers/:key/prompt`, `GET /triggers/:key/prompt/history`: the same as `/prompt` for a trigger's prompt
  *
  * Every call needs `Authorization: Bearer <token>`. `X-Agent-Actor` names the person behind the call in
  * the audit log (default "api").
@@ -97,7 +101,7 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
   const origins = new Set(options.corsOrigins ?? []);
   const token = options.token && options.token.length >= MIN_TOKEN_LENGTH ? options.token : undefined;
   if (options.token && !token) options.log?.(`the admin API token is shorter than ${MIN_TOKEN_LENGTH} characters; the API is off`);
-  const { schedules } = runtime;
+  const { schedules, triggers } = runtime;
 
   function cors(request: Request): Record<string, string> {
     const origin = request.headers.get("origin");
@@ -118,6 +122,21 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
     const only = (...methods: string[]) => {
       if (!methods.includes(method)) throw new HttpError("method_not_allowed", `use ${methods.join(" or ")}`);
     };
+    const runsLimit = () => {
+      const limit = Number(new URL(request.url).searchParams.get("limit") ?? 50);
+      return Number.isFinite(limit) ? limit : 50;
+    };
+    const servePrompt = async (prompt: PromptService, sub: string[]) => {
+      if (!sub.length) {
+        only("GET", "PUT");
+        return json(200, method === "GET" ? await prompt.get() : await prompt.update(await readJson(request), actor));
+      }
+      if (sub.length > 1 || sub[0] !== "history") throw new ScheduleError("not_found", "no such route");
+      only("GET");
+      return json(200, { versions: await prompt.history() });
+    };
+    if (path[0] === "prompt") return servePrompt(runtime.prompt, path.slice(1));
+    if (path[0] === "triggers" && path[1] !== undefined && path[2] === "prompt") return servePrompt(triggers.prompt(path[1]), path.slice(3));
     const [resource, id, action, ...rest] = path;
     if (rest.length) throw new ScheduleError("not_found", "no such route");
 
@@ -125,15 +144,18 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
       only("GET");
       return json(200, await schedules.info());
     }
-    if (resource === "prompt" && action === undefined) {
-      if (id === undefined) {
-        only("GET", "PUT");
-        return json(200, method === "GET" ? await runtime.prompt.get() : await runtime.prompt.update(await readJson(request), actor));
-      }
-      if (id === "history") {
+    if (resource === "triggers") {
+      if (id === undefined || action === undefined) {
         only("GET");
-        return json(200, { versions: await runtime.prompt.history() });
+        return json(200, id === undefined ? { triggers: await triggers.list() } : await triggers.get(id));
       }
+      if (action === "pause" || action === "resume") {
+        only("POST");
+        return json(200, await triggers.setEnabled(id, action === "resume", actor));
+      }
+      if (action !== "runs") throw new ScheduleError("not_found", "no such route");
+      only("GET");
+      return json(200, { runs: await triggers.runs(id, runsLimit()) });
     }
     if (resource !== "schedules") throw new ScheduleError("not_found", "no such route");
 
@@ -161,11 +183,9 @@ export function createAdminApi(runtime: Runtime, options: AdminApiOptions): Admi
       case "run":
         only("POST");
         return json(202, await schedules.runNow(id, actor));
-      case "runs": {
+      case "runs":
         only("GET");
-        const limit = Number(new URL(request.url).searchParams.get("limit") ?? 50);
-        return json(200, { runs: await schedules.runs(id, Number.isFinite(limit) ? limit : 50) });
-      }
+        return json(200, { runs: await schedules.runs(id, runsLimit()) });
       default:
         throw new ScheduleError("not_found", "no such route");
     }

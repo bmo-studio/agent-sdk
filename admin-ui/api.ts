@@ -1,7 +1,8 @@
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
 import type { AgentInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
+import type { TriggerRunView, TriggerView } from "../src/runtime/trigger-service.js";
 
-export type { AgentInfo, PromptVersionView, PromptView, ScheduleRunView, ScheduleView };
+export type { AgentInfo, PromptVersionView, PromptView, ScheduleRunView, ScheduleView, TriggerRunView, TriggerView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -49,6 +50,7 @@ export function createApi(token: string, onUnauthorized: () => void) {
     throw new ApiError(response.status, data.error?.message ?? `The agent answered HTTP ${response.status}.`, data.error?.fields);
   }
 
+  const triggerAt = (key: string) => `/triggers/${encodeURIComponent(key)}`;
   const at = (id: string) => `/schedules/${encodeURIComponent(id)}`;
   return {
     info: () => call<AgentInfo>("GET", "/agent"),
@@ -60,9 +62,19 @@ export function createApi(token: string, onUnauthorized: () => void) {
     update: (id: string, changes: ScheduleUpdate | CodeScheduleUpdate) => call<ScheduleView>("PATCH", at(id), changes),
     remove: (id: string) => call<void>("DELETE", at(id)),
     setEnabled: (id: string, enabled: boolean) => call<ScheduleView>("POST", `${at(id)}/${enabled ? "resume" : "pause"}`),
-    prompt: () => call<PromptView>("GET", "/prompt"),
-    promptHistory: async () => (await call<{ versions: PromptVersionView[] }>("GET", "/prompt/history")).versions,
-    savePrompt: (text: string | null, version: number) => call<PromptView>("PUT", "/prompt", { text, version }),
+    /** The system prompt, or a trigger's. */
+    prompt: (trigger?: string) => {
+      const path = trigger === undefined ? "/prompt" : `${triggerAt(trigger)}/prompt`;
+      return {
+        get: () => call<PromptView>("GET", path),
+        history: async () => (await call<{ versions: PromptVersionView[] }>("GET", `${path}/history`)).versions,
+        save: (text: string | null, version: number) => call<PromptView>("PUT", path, { text, version }),
+      };
+    },
     run: (id: string) => call<unknown>("POST", `${at(id)}/run`),
+    triggers: async () => (await call<{ triggers: TriggerView[] }>("GET", "/triggers")).triggers,
+    trigger: (key: string) => call<TriggerView>("GET", triggerAt(key)),
+    triggerRuns: async (key: string) => (await call<{ runs: TriggerRunView[] }>("GET", `${triggerAt(key)}/runs?limit=50`)).runs,
+    setTriggerEnabled: (key: string, enabled: boolean) => call<TriggerView>("POST", `${triggerAt(key)}/${enabled ? "resume" : "pause"}`),
   };
 }

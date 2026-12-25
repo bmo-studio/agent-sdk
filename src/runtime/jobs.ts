@@ -37,6 +37,7 @@ export interface ButtonClick {
 export type Job =
   | { kind: "message"; message: ChatMessage }
   | { kind: "click"; click: ButtonClick }
+  /** `trigger` is what started this schedule run, not one of the agent's `triggers`. */
   | { kind: "schedule"; scheduleId: string; runAt: number; trigger?: "cron" | "manual" };
 
 export function jobKey(job: Job): string {

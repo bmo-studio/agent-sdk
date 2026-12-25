@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Scheduler } from "../ports.js";
 import type { AgentStore, AuditKind, PromptVersion } from "../store-sql/index.js";
 import type { Agent } from "./define.js";
-import { renderPrompt, unknownVariables } from "./prompt.js";
+import { renderPrompt, unknownVariables, type EditablePrompt } from "./prompt.js";
 import { ScheduleError } from "./schedule-service.js";
 
 /** Leaves room for three-byte characters within the admin API's body limit. */
@@ -56,6 +56,8 @@ export interface PromptService {
 
 export interface PromptServiceDeps {
   agent: Agent;
+  /** Serves this trigger's prompt instead of the system prompt. */
+  trigger?: { key: string; prompt: string | EditablePrompt };
   store: AgentStore;
   clock: Scheduler;
   audit(kind: AuditKind, actorId: string | null, channelId: string | null, data: Record<string, unknown>): Promise<void>;
@@ -63,13 +65,13 @@ export interface PromptServiceDeps {
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-export function createPromptService({ agent, store, clock, audit }: PromptServiceDeps): PromptService {
-  const { prompt } = agent;
+export function createPromptService({ agent, trigger, store, clock, audit }: PromptServiceDeps): PromptService {
+  const { prompt } = trigger ?? agent;
   const editable = typeof prompt !== "string";
   const defaultText = (editable ? prompt.default : prompt).trim();
   const variables = editable ? (prompt.variables ?? {}) : {};
 
-  const latest = async (): Promise<PromptVersion | undefined> => (editable ? store.latestPrompt() : undefined);
+  const latest = async (): Promise<PromptVersion | undefined> => (editable ? store.latestPrompt(trigger?.key) : undefined);
 
   function view(saved: PromptVersion | undefined): PromptView {
     const text = saved?.text ?? defaultText;
@@ -96,7 +98,7 @@ export function createPromptService({ agent, store, clock, audit }: PromptServic
       return view(await latest());
     },
     async update(input, actor) {
-      if (!editable) throw new ScheduleError("conflict", "this agent's prompt is fixed in its code");
+      if (!editable) throw new ScheduleError("conflict", "this prompt is fixed in the agent's code");
       const parsed = promptInput.safeParse(input);
       if (!parsed.success) {
         const fields = Object.fromEntries(parsed.error.issues.map((issue) => [issue.path.join(".") || "body", issue.message]));
@@ -108,16 +110,16 @@ export function createPromptService({ agent, store, clock, audit }: PromptServic
         throw new ScheduleError("invalid", "the request is not valid", { text: `unknown variables: ${unknown.map((name) => `{{${name}}}`).join(", ")}` });
       }
       await store.migrate();
-      if (!(await store.savePrompt({ text, createdAt: clock.now(), createdBy: actor }, version))) {
+      if (!(await store.savePrompt({ text, createdAt: clock.now(), createdBy: actor }, version, trigger?.key))) {
         throw new ScheduleError("conflict", "the prompt was changed after you opened it");
       }
       const saved = await latest();
-      await audit("prompt_change", actor, null, { version: saved?.version, change: text === null ? "default" : "edited", length: text?.length ?? defaultText.length });
+      await audit("prompt_change", actor, null, { ...(trigger ? { triggerKey: trigger.key } : {}), version: saved?.version, change: text === null ? "default" : "edited", length: text?.length ?? defaultText.length });
       return view(saved);
     },
     async history() {
       await store.migrate();
-      return (await store.prompts(HISTORY_MAX)).map((saved) => ({
+      return (await store.prompts(HISTORY_MAX, trigger?.key)).map((saved) => ({
         version: saved.version,
         text: saved.text,
         createdAt: iso(saved.createdAt),

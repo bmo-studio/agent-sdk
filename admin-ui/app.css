@@ -126,6 +126,23 @@ header {
   border-radius: 2px;
   background: var(--accent);
 }
+#menu .group {
+  display: flex;
+}
+#menu .group a {
+  flex: 1;
+}
+#menu .group button {
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+}
+#menu .group [aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+#menu .children a {
+  padding-left: 28px;
+}
 button.menu {
   display: none;
 }
@@ -423,8 +440,11 @@ form {
   display: grid;
   gap: 20px;
 }
-form.panel-body {
+form.editor {
   gap: 12px;
+}
+.variables {
+  margin-top: 16px;
 }
 fieldset {
   display: grid;
@@ -566,6 +586,7 @@ td .badges {
   background: currentColor;
 }
 .on,
+.answered,
 .posted {
   --tone: var(--good);
 }
@@ -584,6 +605,9 @@ dl.facts {
   gap: 20px 32px;
   margin: 0;
   padding: 16px;
+}
+dl + form {
+  margin-top: 32px;
 }
 dt {
   color: var(--muted);

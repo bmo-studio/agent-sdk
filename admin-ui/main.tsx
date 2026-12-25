@@ -2,27 +2,30 @@ import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { createApi, loadToken, saveToken, type AgentInfo, type Api, type ScheduleRunView, type ScheduleView } from "./api.js";
 import { formatDuration, formatTime, SOURCES, timingText } from "./format.js";
-import { PromptPage, type PromptDraft } from "./prompt-page.js";
+import { PromptPanel, type PromptDraft } from "./prompt-panel.js";
 import { CodePromptForm, ScheduleForm } from "./schedule-form.js";
-import { Confirm, Enabled, fontFor, Icon, messageOf, Page, Panel, Problem, Status, useLoad } from "./ui.js";
+import { TriggerPage, Triggers } from "./trigger-pages.js";
+import { Confirm, Enabled, Fact, fontFor, Icon, messageOf, Page, Panel, Problem, Status, useLoad } from "./ui.js";
 
 const POLL_MS = 3000;
 const POLL_AFTER_RUN_MS = 2 * 60_000;
 const linkTo = (id: string) => `#/schedules/${encodeURIComponent(id)}`;
 
-function useRoute(): { page: "prompt" | "schedules"; id?: string | undefined } {
+type Section = "agent" | "triggers" | "schedules";
+
+function useRoute(): { section: Section; id?: string | undefined } {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
     const update = () => setHash(location.hash);
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
   }, []);
-  if (hash === "#/prompt") return { page: "prompt" };
-  const id = /^#\/schedules\/(.+)$/.exec(hash)?.[1];
+  const [, section, id] = /^#\/(triggers|schedules)(?:\/(.+))?$/.exec(hash) ?? [];
+  if (!section) return { section: "agent" };
   try {
-    return { page: "schedules", id: id && decodeURIComponent(id) };
+    return { section: section as Section, id: id && decodeURIComponent(id) };
   } catch {
-    return { page: "schedules" };
+    return { section: section as Section };
   }
 }
 
@@ -97,6 +100,7 @@ function List({ api, info, notify }: PageProps) {
   return (
     <Page
       title="Schedules"
+      parent={{ title: "Triggers", href: "#/triggers" }}
       hint={info.schedules.enabled ? "Review recurring agent runs and when they post." : "Schedules are off for this agent. Turn them on in its code."}
       actions={
         info.schedules.enabled && (
@@ -175,7 +179,7 @@ function List({ api, info, notify }: PageProps) {
                     </div>
                   </td>
                   <td data-label="Status">
-                    <Enabled schedule={s} />
+                    <Enabled enabled={s.enabled} />
                   </td>
                   <td data-label="Source" class="muted">
                     {SOURCES[s.source]}
@@ -248,13 +252,6 @@ const Runs = ({ runs, timezone }: { runs: ScheduleRunView[]; timezone: string | 
     </table>
   );
 
-const Fact = (props: { label: string; children: ComponentChildren }) => (
-  <div>
-    <dt>{props.label}</dt>
-    <dd>{props.children}</dd>
-  </div>
-);
-
 function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   const schedule = useLoad(() => api.get(id), id);
   const runs = useLoad(() => api.runs(id), id);
@@ -273,7 +270,7 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
     return () => clearInterval(timer);
   }, [running, pollUntil]);
 
-  const parent = { title: "Schedules", href: "#/" };
+  const parent = { title: "Schedules", href: "#/schedules" };
   const s = schedule.data;
   if (!s) {
     return (
@@ -302,7 +299,7 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
       parent={parent}
       hint={
         <span class="badges">
-          <Enabled schedule={s} />
+          <Enabled enabled={s.enabled} />
           <span class="badge">{SOURCES[s.source]}</span>
         </span>
       }
@@ -440,7 +437,7 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
           onConfirm={async () => {
             await api.remove(s.id);
             notify(`Deleted “${s.name}”.`);
-            location.hash = "#/";
+            location.hash = "#/schedules";
           }}
         >
           “{s.name}” will stop running and be deleted. This cannot be undone.
@@ -450,12 +447,69 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   );
 }
 
+type Drafts = Pick<Parameters<typeof PromptPanel>[0], "draft" | "setDraft">;
+
+/** "product-manager-bot" as people would write it. */
+const titleOf = (name: string) => name.split("-").map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+
+const AgentPage = ({ api, info, notify, ...drafts }: PageProps & Drafts) => (
+  <Page title={titleOf(info.name)} crumb="Agent" hint="Who the agent is and what it knows. Every trigger uses this.">
+    <PromptPanel
+      prompt={api.prompt()}
+      title="System prompt"
+      hint="What the agent is told before every message and scheduled run."
+      applies="from the next message"
+      notify={notify}
+      {...drafts}
+    />
+  </Page>
+);
+
+/** Triggers and, under it, each message trigger and the schedules. The word is a link; the arrow only shows or hides the rest. */
+function Menu(props: { section: Section; id: string | undefined; triggers: { key: string; name: string }[] }) {
+  const { section, id, triggers } = props;
+  const onAgent = section === "agent";
+  const [open, setOpen] = useState(!onAgent);
+  useEffect(() => setOpen(!onAgent), [onAgent]);
+  const current = (is: boolean) => (is ? ("page" as const) : undefined);
+  return (
+    <>
+      <a href="#/" aria-current={current(onAgent)}>
+        <Icon name="prompt" />
+        Agent
+      </a>
+      <div class="group">
+        <a href="#/triggers" aria-current={current(section === "triggers" && !id)}>
+          <Icon name="trigger" />
+          Triggers
+        </a>
+        <button class="ghost" aria-label="Show or hide triggers" aria-expanded={open} aria-controls="menu-triggers" onClick={() => setOpen(!open)}>
+          <Icon name="chevron" size={14} />
+        </button>
+      </div>
+      <div id="menu-triggers" class="children" hidden={!open}>
+        {triggers.map((t) => (
+          <a key={t.key} class={fontFor(t.name)} href={`#/triggers/${encodeURIComponent(t.key)}`} aria-current={current(section === "triggers" && id === t.key)}>
+            {t.name}
+          </a>
+        ))}
+        <a href="#/schedules" aria-current={current(section === "schedules")}>
+          Schedules
+        </a>
+      </div>
+    </>
+  );
+}
+
 function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () => void; onExpired: () => void }) {
   const api = useMemo(() => createApi(token, onExpired), [token]);
   const info = useLoad(api.info, "info");
-  const { page: route, id } = useRoute();
-  const [draft, setDraft] = useState<PromptDraft>();
+  const { section, id } = useRoute();
+  const triggers = useLoad(api.triggers, "triggers");
   const [menu, setMenu] = useState(false);
+  // Unsaved edits by trigger key, with the system prompt's under "".
+  const [drafts, setDrafts] = useState<Record<string, PromptDraft | undefined>>({});
+  const draftOf = (key: string): Drafts => ({ draft: drafts[key], setDraft: (draft) => setDrafts((all) => ({ ...all, [key]: draft })) });
   const [notice, setNotice] = useState<{ text: string }>();
   useEffect(() => {
     if (!notice) return;
@@ -482,15 +536,8 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
           </button>
         </div>
         <div id="menu" class={menu ? "open" : undefined}>
-          <nav aria-label="Sections" onClick={() => setMenu(false)}>
-            <a href="#/" aria-current={route === "schedules" ? "page" : undefined}>
-              <Icon name="schedule" />
-              Schedules
-            </a>
-            <a href="#/prompt" aria-current={route === "prompt" ? "page" : undefined}>
-              <Icon name="prompt" />
-              Prompt
-            </a>
+          <nav aria-label="Sections" onClick={(event) => (event.target as Element).closest("a") && setMenu(false)}>
+            <Menu section={section} id={id} triggers={triggers.data ?? []} />
           </nav>
           <button class="ghost" onClick={onSignOut}>
             <Icon name="signOut" />
@@ -499,12 +546,18 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
         </div>
       </header>
       {page ? (
-        route === "prompt" ? (
-          <PromptPage api={api} draft={draft} setDraft={setDraft} notify={page.notify} />
+        section === "agent" ? (
+          <AgentPage key="agent" {...page} {...draftOf("")} />
+        ) : section === "triggers" ? (
+          id ? (
+            <TriggerPage key={id} id={id} {...page} {...draftOf(id)} />
+          ) : (
+            <Triggers key="triggers" {...page} />
+          )
         ) : id ? (
           <Detail key={id} id={id} {...page} />
         ) : (
-          <List {...page} />
+          <List key="schedules" {...page} />
         )
       ) : (
         <main>{info.error ? <Problem>{info.error}</Problem> : <p class="muted">Loading…</p>}</main>
