@@ -8,7 +8,7 @@ const POLL_MS = 3000;
 
 const TYPES: Record<TriggerView["on"], { type: string; when: string; runs: string }> = {
   message: {
-    type: "Discord message",
+    type: "Message",
     when: "Mention, reply or thread message",
     runs: "Runs when someone mentions the agent, replies to it, or writes in one of its threads.",
   },
@@ -53,7 +53,7 @@ export function Triggers({ api }: Props) {
   const error = triggers.error ?? schedules.error;
   const count = triggers.data && schedules.data && triggers.data.length + schedules.data.length;
   return (
-    <Page title="Triggers" hint="What makes the agent run: a Discord message or a set time. Each trigger has its own instructions and tools.">
+    <Page title="Triggers" hint="What makes the agent run: a chat message or a set time. Each trigger has its own instructions and tools.">
       {error && <Problem>{error}</Problem>}
       {triggers.data?.length === 0 && <p class="muted">This agent has no message trigger. It answers messages with its system prompt and all its tools.</p>}
       <Panel title="All triggers" count={count}>

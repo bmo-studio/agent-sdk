@@ -1,4 +1,4 @@
-import type { Channel } from "../../runtime/channel.js";
+import type { SocketChannel } from "../../runtime/channel.js";
 import { DiscordGateway } from "./gateway.js";
 import { DiscordChat, DiscordRest } from "./rest.js";
 import { DiscordRouter } from "./router.js";
@@ -11,7 +11,7 @@ export interface DiscordChannelOptions {
 }
 
 /** Discord over the gateway WebSocket: mentions, replies and thread follow-ups, with button clicks. */
-export function discordChannel(options: DiscordChannelOptions = {}): Channel {
+export function discordChannel(options: DiscordChannelOptions = {}): SocketChannel {
   const tokenSecret = options.tokenSecret ?? "DISCORD_BOT_TOKEN";
   const rest = (token: string) => new DiscordRest({ token, ...(options.api ? { api: options.api } : {}) });
   return {

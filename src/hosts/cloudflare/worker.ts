@@ -2,9 +2,11 @@ import { DurableObject } from "cloudflare:workers";
 import { modelFromConfig, switchableModel, type ModelConfig } from "../../models/index.js";
 import type { ModelClient } from "../../models/types.js";
 import { httpsOutbound, type ChatConnection, type Secrets, type Tracer } from "../../ports.js";
-import type { Channel, ChannelSession } from "../../runtime/channel.js";
+import type { Channel, ChannelSession, ChannelWebhook, Enqueue, WebhookChannel } from "../../runtime/channel.js";
 import type { Agent } from "../../runtime/define.js";
+import type { ChannelStatus } from "../../runtime/host.js";
 import type { Job } from "../../runtime/jobs.js";
+import { checkChannels, prefixedJob } from "../../runtime/platforms.js";
 import { createAdminUi, type AdminUi } from "../../admin/index.js";
 import { createAdminApi, MIN_TOKEN_LENGTH, type AdminApi } from "../../api/index.js";
 import { createEvalRunner, type EvalRunner } from "../../evals/runner.js";
@@ -16,16 +18,22 @@ import { AgentStore } from "../../store-sql/index.js";
 import { createRuntime, type Runtime } from "../../runtime/runtime.js";
 import { pgSource } from "../shared/pg.js";
 import { bindingServices, d1Store, durableKeyValue, emptyDurableObjectStore } from "./adapters.js";
+import { boundedRequest } from "./body.js";
 import { evalConfig, hostConfig, type CloudflareBindings, type HostConfig } from "./config.js";
-import { cloudflareComponents, hostStatus, type GatewayState } from "./host.js";
+import { cloudflareComponents, gatewayStatus, type GatewayState } from "./host.js";
 
 /** The platform stops an alarm after 15 minutes. */
 const MAX_EVAL_TRY_MS = 12 * 60_000;
 const LAST_TICK = "host:lastTickAt";
+const WEBHOOKS = "/channels/";
 
 export interface CreateWorkerOptions {
-  /** The chat platform the agent answers on. */
-  channel: Channel;
+  /**
+   * The chat platform the agent answers on, or a list of them. The ids directly under the agent's `access` are the first
+   * one's; each further one has its ids in `access.platforms`. Exactly one must be a socket channel (such as Discord):
+   * the gateway keeps one socket. The others receive their events at `/channels/<name>`.
+   */
+  channel: Channel | Channel[];
   /**
    * The model: a `ModelConfig` (any `MODEL_*` var overrides it; left out, the vars alone choose), which
    * people can change in the admin UI, where they also enter the provider's API key, or a function of the
@@ -75,13 +83,19 @@ interface EvalsStub {
 }
 
 /**
- * Builds the Worker for one agent: a gateway Durable Object that keeps the channel's socket and
- * enqueues jobs, a queue consumer that runs the agent loop, and a cron that ticks schedules,
+ * Builds the Worker for one agent: a gateway Durable Object that keeps the socket channel's socket and
+ * enqueues jobs, webhooks for the other channels, a queue consumer that runs the agent loop, and a cron that ticks schedules,
  * expiries and the audit purge.
  */
 export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentWorker {
   const log = options.log ?? ((line: string) => console.log(`${agent.name}: ${line}`));
   if ((options.evals?.tryTimeoutMs ?? 0) > MAX_EVAL_TRY_MS) throw new Error(`createWorker(${agent.name}): evals.tryTimeoutMs can be at most ${MAX_EVAL_TRY_MS} on Cloudflare`);
+  const channels = [options.channel].flat();
+  const { first, others } = checkChannels(agent, channels);
+  const sockets = channels.filter((channel) => "session" in channel);
+  if (sockets.length !== 1) throw new Error(`createWorker(${agent.name}): exactly one channel must be a socket channel`);
+  const socketChannel = sockets[0]!;
+  const webhookChannels = new Map(channels.filter((channel) => "webhook" in channel).map((channel) => [channel.name, channel]));
   let cached: { env: unknown; runtime: Runtime; api: AdminApi | undefined; ui: AdminUi | undefined } | undefined;
 
   function modelFor(config: HostConfig) {
@@ -119,6 +133,27 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
     });
   }
 
+  /** Where a channel puts its jobs; those of a further platform get its name on their ids. */
+  function enqueueFor(channel: Channel, config: HostConfig): Enqueue {
+    return async (job) => void (await config.queue.send(channel === first ? job : prefixedJob(channel.name, job)));
+  }
+
+  function webhookFor(channel: WebhookChannel, config: HostConfig): ChannelWebhook {
+    return channel.webhook({ agent, secrets: config.hostSecrets, log, enqueue: enqueueFor(channel, config) });
+  }
+
+  async function receive(channel: WebhookChannel, request: Request, env: unknown): Promise<Response> {
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+    try {
+      const bounded = await boundedRequest(request);
+      if (!bounded) return new Response("Payload too large", { status: 413 });
+      return await webhookFor(channel, hostConfig(env, options.bindings)).handle(bounded);
+    } catch (error) {
+      log(`the ${channel.name} webhook failed: ${String(error)}`);
+      return new Response("Internal error", { status: 500 });
+    }
+  }
+
   function runtimeFor(env: unknown): Runtime {
     return hostFor(env).runtime;
   }
@@ -127,9 +162,14 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
     if (cached && cached.env === env) return cached;
     const config = hostConfig(env, options.bindings);
     const { token, encryptionKey } = encryptionFor(config);
+    const context = { agent, secrets: config.hostSecrets, log };
+    const gatewayState = async () => (await gatewayStub(env).fetch("https://gateway/status")).json<GatewayState>();
+    const statusOf = async (channel: Channel): Promise<ChannelStatus> =>
+      "session" in channel ? gatewayStatus(await gatewayState()) : ((await webhookFor(channel, config).status?.()) ?? { connection: "unknown" });
     const runtime = createRuntime(agent, {
       model: modelFor(config),
-      chat: options.channel.chat({ agent, secrets: config.hostSecrets, log }),
+      chat: first.chat(context),
+      chats: Object.fromEntries(others.map((channel) => [channel.name, channel.chat(context)])),
       store: d1Store(config.db),
       queue: { enqueue: async (job) => void (await config.queue.send(job)) },
       clock: { now: () => Date.now() },
@@ -142,9 +182,9 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
       host: {
         kind: "cloudflare",
         label: "Cloudflare Workers",
-        channel: options.channel.name,
+        channels: channels.map((channel) => ({ name: channel.name, status: () => statusOf(channel) })),
         components: cloudflareComponents(config, options.bindings),
-        status: async () => hostStatus(await (await gatewayStub(env).fetch("https://gateway/status")).json<GatewayState>()),
+        lastTickAt: async () => (await gatewayState()).lastTickAt ?? undefined,
       },
       ...(options.tracer ? { tracer: options.tracer } : {}),
       log,
@@ -189,12 +229,12 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
         now: () => Date.now(),
         storage: durableKeyValue(state.storage),
       };
-      this.session = options.channel.session({
+      this.session = socketChannel.session({
         agent,
         secrets: config.hostSecrets,
         log,
         connection,
-        enqueue: async (job) => void (await config.queue.send(job)),
+        enqueue: enqueueFor(socketChannel, config),
       });
     }
 
@@ -298,6 +338,8 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
     async fetch(request, env) {
       const { pathname } = new URL(request.url);
       if (pathname === "/health") return Response.json({ agent: agent.name, ok: true });
+      const webhook = pathname.startsWith(WEBHOOKS) ? webhookChannels.get(pathname.slice(WEBHOOKS.length)) : undefined;
+      if (webhook) return receive(webhook, request, env);
       // Anyone can request any path; only these two are worth building the runtime for.
       if (options.api === false || !/^\/(admin|api\/v1)(\/|$)/.test(pathname)) return new Response("Not found", { status: 404 });
       const { api, ui } = hostFor(env);

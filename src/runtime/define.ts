@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { JsonSchema } from "../models/types.js";
 import type { Scheduler, Secrets, Services, SqlSource, Tracer } from "../ports.js";
+import { platformId } from "./platforms.js";
 import type { EditablePrompt } from "./prompt.js";
 import { CronError, isTimeZone, parseCron, shortestGapMinutes } from "./cron.js";
 
@@ -106,6 +107,16 @@ export interface AgentLimits {
   resultBytes?: number;
 }
 
+/** Who may talk to the agent on one chat platform, in the platform's own ids. */
+export interface PlatformAccess {
+  /** Leave it out for a platform without workspaces. */
+  workspace?: string;
+  /** Channels, groups or private chats. */
+  channels: string[];
+  /** Leave out or empty to let anyone in the listed channels in. */
+  roles?: string[];
+}
+
 export interface AgentDefinition {
   name: string;
   /** The system prompt: a string is fixed in code; an `EditablePrompt` can be changed through the admin API. */
@@ -113,8 +124,11 @@ export interface AgentDefinition {
   /**
    * Who may talk to the agent, in the channel's own ids: the workspace (a Discord server, a Slack team),
    * its channels and member roles. Leave `roles` out or empty to let anyone in the listed channels in.
+   *
+   * These are the ids of the host's first channel. `platforms` holds the further ones, by channel name. Everywhere
+   * else (triggers, schedules, tools, the admin API) their ids carry that name: `zalo:123` for `platforms.zalo`'s `123`.
    */
-  access: { workspace: string; channels: string[]; roles?: string[] };
+  access: { workspace: string; channels: string[]; roles?: string[]; platforms?: Record<string, PlatformAccess> };
   tools: Array<Tool | Toolkit>;
   policy: {
     limits: AgentLimits;
@@ -274,20 +288,47 @@ function triggerProblems(definition: AgentDefinition): string[] {
 
 export interface Agent extends Readonly<Omit<AgentDefinition, "access">> {
   readonly kind: "agent";
-  /** As defined, with `roles` always present: empty means no role check. */
-  readonly access: { readonly workspace: string; readonly channels: string[]; readonly roles: string[] };
+  /**
+   * As defined, with `roles` always present: empty means no role check. `channels` lists every channel the agent
+   * answers in, those of `platforms` with their prefix.
+   */
+  readonly access: {
+    readonly workspace: string;
+    readonly channels: string[];
+    readonly roles: string[];
+    readonly platforms: Readonly<Record<string, PlatformAccess>>;
+  };
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const CHANNEL_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
+const PLATFORM = /^[a-z][a-z0-9-]{0,19}$/;
 
-export function defineAgent(definition: AgentDefinition): Agent {
+function platformProblems(platforms: Record<string, PlatformAccess>): string[] {
   const problems: string[] = [];
+  for (const [name, { workspace, channels, roles }] of Object.entries(platforms)) {
+    const where = `access.platforms.${name}`;
+    if (!PLATFORM.test(name)) problems.push(`${where}: the name must be lowercase letters, digits and dashes`);
+    if (workspace !== undefined && !CHANNEL_ID.test(workspace)) problems.push(`${where}.workspace must be an id`);
+    if (!channels.length) problems.push(`${where}.channels is empty`);
+    for (const id of channels) if (!id || !CHANNEL_ID.test(platformId(name, id))) problems.push(`${where}: ${id} is not an id`);
+    for (const id of roles ?? []) if (!CHANNEL_ID.test(id)) problems.push(`${where}: ${id} is not an id`);
+  }
+  return problems;
+}
+
+export function defineAgent(given: AgentDefinition): Agent {
+  const problems: string[] = [];
+  const platforms = given.access.platforms ?? {};
+  const further = Object.entries(platforms).flatMap(([name, { channels }]) => channels.map((id) => platformId(name, id)));
+  // A Set, because `given` can be an agent whose channels already hold these.
+  const definition = { ...given, access: { ...given.access, channels: [...new Set([...given.access.channels, ...further])] } };
   if (!AGENT_NAME.test(definition.name)) problems.push("name must be lowercase letters, digits and dashes");
   problems.push(...promptProblems(definition.prompt));
   if (!CHANNEL_ID.test(definition.access.workspace)) problems.push("access.workspace must be an id");
-  if (!definition.access.channels.length) problems.push("access.channels is empty");
-  for (const id of [...definition.access.channels, ...(definition.access.roles ?? [])]) {
+  if (!given.access.channels.length) problems.push("access.channels is empty");
+  problems.push(...platformProblems(platforms));
+  for (const id of [...given.access.channels, ...(definition.access.roles ?? [])]) {
     if (!CHANNEL_ID.test(id)) problems.push(`${id} is not an id`);
   }
   const { limits } = definition.policy;
@@ -306,7 +347,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
   return Object.freeze({
     ...definition,
     kind: "agent" as const,
-    access: Object.freeze({ ...definition.access, roles: [...(definition.access.roles ?? [])] }),
+    access: Object.freeze({ ...definition.access, roles: [...(definition.access.roles ?? [])], platforms }),
     schedules: definition.schedules ?? { enabled: false, tools: [] },
   });
 }

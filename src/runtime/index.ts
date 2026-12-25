@@ -4,6 +4,7 @@ export { ADMIN_CHAT, type ChatAnswer, type ChatDecisionView, type ChatEvent, typ
 export * from "./cron.js";
 export * from "./mcp-service.js";
 export * from "./model-service.js";
+export { checkChannels, platformId } from "./platforms.js";
 export * from "./prompt.js";
 export * from "./prompt-service.js";
 export * from "./schedule-service.js";

@@ -1,5 +1,5 @@
 import type { ChannelSession } from "../../runtime/channel.js";
-import type { ConnectionState, HostComponent, HostStatus } from "../../runtime/host.js";
+import type { ChannelStatus, ConnectionState, HostComponent } from "../../runtime/host.js";
 import { isNamespace } from "./adapters.js";
 import { bindingNames, type CloudflareBindings, type HostConfig } from "./config.js";
 
@@ -46,10 +46,9 @@ function connectionOf({ status, connected }: GatewayState): ConnectionState {
   }
 }
 
-export function hostStatus(state: GatewayState): HostStatus {
+export function gatewayStatus(state: GatewayState): ChannelStatus {
   return {
     connection: connectionOf(state),
     ...(state.failure ? { failure: state.failure } : {}),
-    ...(state.lastTickAt === null ? {} : { lastTickAt: state.lastTickAt }),
   };
 }
