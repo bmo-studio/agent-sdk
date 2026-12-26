@@ -436,6 +436,15 @@ export class AgentStore {
     ]);
   }
 
+  /** The questions and answers in a channel since then, newest first. */
+  async exchange(channelId: string, since: number, limit: number): Promise<{ kind: "message" | "reply"; data: Record<string, unknown> }[]> {
+    const rows = await this.sql.all(
+      "SELECT kind, data FROM agent_audit WHERE agent = ? AND channel_id = ? AND kind IN ('message', 'reply') AND at >= ? ORDER BY id DESC LIMIT ?",
+      [this.agent, channelId, since, limit],
+    );
+    return rows.map((row) => ({ kind: str(row.kind) as "message" | "reply", data: JSON.parse(str(row.data)) as Record<string, unknown> }));
+  }
+
   /** Saved versions of the system prompt, or of a trigger's prompt, newest first. */
   async prompts(limit: number, triggerKey?: string): Promise<PromptVersion[]> {
     const rows = await (triggerKey === undefined

@@ -9,7 +9,7 @@ through a small interface, and the package ships one implementation of each:
 
 | Kind | Interface | Implemented | Import |
 | --- | --- | --- | --- |
-| Channel | `Channel` (inbound session or webhook + `ChatApi`) | Discord, over the gateway WebSocket | `@bmo-studio/agent-sdk/channels/discord` |
+| Channel | `Channel` (inbound session or webhook + `ChatApi`) | Discord, over the gateway WebSocket; Zalo, by webhook | `@bmo-studio/agent-sdk/channels/discord`, `@bmo-studio/agent-sdk/channels/zalo` |
 | Model | `ModelClient` | Claude, OpenAI | `@bmo-studio/agent-sdk/models/claude`, `@bmo-studio/agent-sdk/models/openai` |
 | Host (runtime) | the nine ports in `ports.ts` | Cloudflare Workers | `@bmo-studio/agent-sdk/hosts/cloudflare` |
 
@@ -22,7 +22,7 @@ src/
   api/                the management REST API (prompt, memory, triggers, schedules, model, tools, MCP servers), over web-standard Request and Response
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
   models/             ModelClient, switchableModel, modelFromConfig, models/claude and models/openai
-  channels/           channels/discord
+  channels/           channels/discord and channels/zalo
   hosts/              hosts/cloudflare (and a pg SqlSource shared by hosts)
   evals/              defineEvals, the runner and the results the API serves
   toolkits/           sql-readonly, ga4-report, mcp-client
@@ -197,18 +197,17 @@ defineAgent({
   access: {
     workspace: "123456789012345678", // the first channel's ids, as they are
     channels: ["234567890123456789"],
-    platforms: { pager: { channels: ["42"] } }, // also `workspace` and `roles`, if the platform has them
+    platforms: { zalo: { channels: ["1a2b3c4d5e", "zgr-9f8e7d6c5b"] } }, // also `workspace` and `roles`, if the platform has them
   },
 });
-createWorker(agent, { channel: [discordChannel(), pagerChannel()] });
+createWorker(agent, { channel: [discordChannel(), zaloChannel()] });
 ```
 
-- Everywhere else, the ids of a further platform start with its name: `pager:42` in triggers, schedules, the admin UI, the
+- Everywhere else, the ids of a further platform start with its name: `zalo:1a2b3c4d5e` in triggers, schedules, the admin UI, the
   audit log and a tool's `ctx.channelId`. The first channel's ids never change, so an agent keeps its schedules and history
   when a platform is added. Do not reorder the channels later: the saved ids would then belong to the wrong platform.
 - Each platform has its own allowlist, and a person's hourly limit counts separately on each.
-- On Cloudflare exactly one channel must be a socket channel, such as Discord; the others receive webhooks. Discord is the
-  only channel in the package so far.
+- On Cloudflare exactly one channel must be a socket channel, such as Discord; the others receive webhooks.
 
 ### Discord channel
 
@@ -217,6 +216,37 @@ question opens a thread. The model sees up to 50 thread messages, the replied-to
 images. Button clicks arrive over the gateway, so leave the application's Interactions Endpoint URL
 empty. Turn on the Message Content intent and give the bot View Channel, Send Messages, Create Public
 Threads, Send Messages in Threads and Read Message History in the listed channels.
+
+### Zalo channel
+
+For a bot of the [Zalo Bot Platform](https://bot.zapps.me/docs/), not an Official Account. It answers every message in a
+private chat, and a message in a group that mentions it or replies to it (Zalo passes on no others). A chat's id is the person's id, or
+starts with `zgr-` for a group.
+
+Zalo bots have no threads, buttons, edits or history, so on Zalo:
+
+- **Context** is the last 20 questions and answers of the chat from the last 2 hours, read from the agent's own audit log,
+  which for this also keeps the sender's name and the links of photos. What a message quotes is not known: Zalo does not send it.
+- **A photo without a caption** gets no answer; it goes with the next question in that chat, because Zalo can deliver the two apart.
+- **Confirm tools are left out**, as nobody can press Confirm.
+- Stickers, voice messages and files are ignored. Answers are sent as Zalo's Markdown.
+
+Set it up once:
+
+1. Create the bot in Zalo with "Zalo Bot Manager". `ZALO_BOT_TOKEN` is its token; `ZALO_WEBHOOK_SECRET` is any random text of
+   32 characters or more (Zalo takes 8 to 256).
+2. Deploy, then tell Zalo where to send the events:
+
+   ```bash
+   curl "https://bot-api.zaloplatforms.com/bot$ZALO_BOT_TOKEN/setWebhook" \
+     --json "{\"url\": \"https://<worker>/channels/zalo\", \"secret_token\": \"$ZALO_WEBHOOK_SECRET\"}"
+   ```
+
+   The Runtime page then shows Zalo as connected.
+3. Anyone on Zalo can write to the bot, so it answers only the chats in `access.platforms.zalo.channels`. To add someone, let
+   them write once: the audit log's `refusal` row has their chat's id. The ids are different for every bot.
+
+The free plan sends 3,000 messages a month to at most 50 people and 3 groups. When the quota is spent, answers fail until it renews.
 
 ### Models
 
@@ -661,7 +691,8 @@ the same rules and saves nothing. It tests the code's prompt unless `saved` is g
   `request.signal`. Nothing else in the SDK depends on the provider.
 - **Channel:** implement `Channel`: `chat()` returns a `ChatApi` (send, edit with buttons, start a
   thread, read history, typing, a private reply to a click), and `session()` turns the events of a socket
-  into `message` and `click` jobs. A channel whose events come by webhook has `webhook()` instead: its `handle(request)`
+  into `message` and `click` jobs. Set `threads: false` or `buttons: false` on the `ChatApi` of a platform without
+  them. A channel whose events come by webhook has `webhook()` instead: its `handle(request)`
   gets every POST to `/channels/<name>`, so it must check the platform's secret or signature first. Use the
   platform's own ids; the runtime adds and removes the prefix of a further platform.
 - **Host:** implement the nine ports and call `createRuntime(agent, deps)`; run `runtime.handle(job)`
@@ -714,7 +745,7 @@ expect(h.repliesAfter(question)[0]?.content).toBe("One.");
 ```
 
 The harness runs messages through the real channel session, router, job, runtime and store against a
-fake of the implemented channel (a Discord gateway and REST API), and `webhooks` adds further ones (`h.deliver`), with a scripted model and a clock
+fake Discord (gateway and REST API), and `webhooks` adds further channels (`h.deliver`, with `FakeZalo` for Zalo), with a scripted model and a clock
 the test moves (`h.tick(ms)` runs the cron). `runScenarios` runs named scenarios on fresh harnesses;
 `runEvals` is a skeleton for grading answers from a real model; [Evals](#evals) are its fuller form.
 `@bmo-studio/agent-sdk/testing/kit` is the same kit without the helpers that need Node, for use in a Worker.

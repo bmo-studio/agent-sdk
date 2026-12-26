@@ -3,6 +3,7 @@ import type { EvalService } from "../evals/service.js";
 import type { PromptService } from "../runtime/prompt-service.js";
 import type { Runtime } from "../runtime/runtime.js";
 import { ScheduleError, type ScheduleErrorCode } from "../runtime/schedule-service.js";
+import { sameSecret } from "../runtime/secret.js";
 
 export type {
   AgentInfo,
@@ -64,18 +65,6 @@ class HttpError extends Error {
   ) {
     super(message);
   }
-}
-
-async function digest(text: string): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-}
-
-/** Compares in time that does not depend on where the strings differ. */
-async function sameSecret(given: string, expected: string): Promise<boolean> {
-  const [a, b] = await Promise.all([digest(given), digest(expected)]);
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!;
-  return diff === 0;
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {

@@ -15,6 +15,13 @@ export interface SendOptions {
 export interface ChatApi {
   /** Longest text one message can hold. */
   readonly maxLength: number;
+  /** False when messages cannot hold buttons: tools that need Confirm are then left out. Default true. */
+  readonly buttons?: boolean;
+  /**
+   * False when the platform has no threads and no history to read. Every message then goes on with its chat: the runtime
+   * reads the last exchanges from the agent's own audit log, and a photo without text waits for the sender's question. Default true.
+   */
+  readonly threads?: boolean;
   send(channelId: string, text: string, options?: SendOptions): Promise<{ id: string }>;
   edit(channelId: string, messageId: string, text: string, options?: { buttons?: Button[] }): Promise<void>;
   /** Opens a thread on a message; undefined when the platform refuses. */
