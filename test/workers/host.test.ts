@@ -7,6 +7,8 @@ import { MAX_WEBHOOK_BYTES } from "../../src/hosts/cloudflare/body.js";
 import { cloudflareComponents, gatewayStatus } from "../../src/hosts/cloudflare/host.js";
 import type { RuntimeView } from "../../src/runtime/host.js";
 import { defineAgent } from "../../src/index.js";
+import { d1Store } from "../../src/hosts/cloudflare/adapters.js";
+import { AgentStore } from "../../src/store-sql/index.js";
 import type { Job } from "../../src/runtime/jobs.js";
 import { FakeDiscord, nextSnowflake } from "../../src/testing/kit/index.js";
 import { fakePager, pagerEvent } from "../support/fake-pager.js";
@@ -262,6 +264,19 @@ describe("the Cloudflare host", () => {
     await expect(health({ api: false }, {})).rejects.toThrow("missing secret OPENAI_API_KEY");
     await expect(health({ api: false }, { OPENAI_API_KEY: "made-up" })).resolves.toBeUndefined();
     await expect(health({}, {})).resolves.toBeUndefined();
+  });
+
+  it("keeps the memory's size limit on D1", async () => {
+    const store = new AgentStore(d1Store(env.DB), "notes");
+    await store.migrate();
+    const note = { text: "ớ".repeat(6), savedAt: 1, link: null, excerpt: [] };
+    expect(await store.addNote({ id: "a", source: "agent", ...note }, 10)).toBe(true);
+    expect(await store.addNote({ id: "b", source: "agent", ...note }, 10)).toBe(false);
+    expect(await store.replaceNote("a", 1, { ...note, text: "x".repeat(11) }, 10)).toBe(false);
+    expect(await store.replaceNote("a", 1, { ...note, text: "x".repeat(10) }, 10)).toBe(true);
+    expect(await store.editNote("a", 2, "y", 2, 10)).toBe(true);
+    expect(await store.replaceNote("a", 3, note, 10)).toBe(false);
+    expect(await store.notes()).toMatchObject([{ id: "a", text: "y", version: 3, editedAt: 2 }]);
   });
 
   it("serves the admin UI, which holds nothing secret", async () => {

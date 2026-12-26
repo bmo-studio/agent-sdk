@@ -19,7 +19,7 @@ The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/test
 src/
   ports.ts            the nine ports a host implements
   admin/              the admin UI as served; its source is admin-ui/ at the root
-  api/                the management REST API (prompt, triggers, schedules, model, tools, MCP servers), over web-standard Request and Response
+  api/                the management REST API (prompt, memory, triggers, schedules, model, tools, MCP servers), over web-standard Request and Response
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
   models/             ModelClient, switchableModel, modelFromConfig, models/claude and models/openai
   channels/           channels/discord
@@ -34,7 +34,7 @@ examples/echo/        a throwaway agent with worker.ts and wrangler.jsonc
 ## Define an agent
 
 ```ts
-import { defineAgent, defineTool, ga4Report, mcpTools, sqlReadonly, z } from "@bmo-studio/agent-sdk";
+import { defineAgent, defineTool, ga4Report, sqlReadonly, z } from "@bmo-studio/agent-sdk";
 
 const releaseNote = defineTool({
   name: "release_note",
@@ -62,11 +62,6 @@ export const agent = defineAgent({
   tools: [
     sqlReadonly({ name: "query_app_db", source: "app", maxRows: 200, statementTimeoutMs: 10_000 }),
     ga4Report({ name: "analytics", property: "123456789", credentials: "GA4_SERVICE_ACCOUNT" }),
-    mcpTools({
-      service: "gitea",
-      allow: ["list_repo_issues", "get_issue_by_index", "create_issue"],
-      confirm: ["create_issue"],
-    }),
     releaseNote,
   ],
   policy: {
@@ -98,8 +93,8 @@ export const agent = defineAgent({
   agent may see.
 - `ga4Report` calls the GA4 Data API `runReport`. It signs the service-account JWT (RS256) with Web
   Crypto, caches the token and asks only for `analytics.readonly`. `credentials` names a secret.
-- `mcpTools` is a Streamable HTTP MCP client over the Services port. It calls `tools/list`, exposes only
-  the `allow` list with the server's own schemas, and sends every allowed tool not listed in `read` through Confirm/Cancel. Admins can add remote servers too, if the code allows it (see MCP servers).
+
+The tools of MCP servers are not listed in code: admins add the servers in the admin UI (see MCP servers).
 
 ## Host it
 
@@ -351,7 +346,7 @@ triggers: [
   (`answered`, `refused` by the hourly limit or the model, `failed`) and which tools it used, or the error. The history holds
   neither the question nor the answer.
 - Schedules do not get a trigger's prompt or tools. `access`, the limits and Confirm apply to a trigger's runs as to any other.
-- A tool name the agent does not have is refused by `defineAgent`, or logged on each run when a toolkit could provide it.
+- A tool name the agent does not have is refused by `defineAgent`, or logged on each run when a toolkit or an MCP server (`<server>_<tool>`) could provide it.
 
 ## Tools
 
@@ -371,19 +366,16 @@ left with no tool at all is refused, with the reason in its history. `schedule_c
 
 ## MCP servers
 
-The admin UI lists the servers of `mcpTools` with their tools, which are changed like any other tool. To also let admins
-add remote servers without a deploy, list the hosts they may be on:
+Admins add MCP servers in the admin UI or over the API, without a deploy. The agent's code does not define any. A server
+speaks Streamable HTTP and is one of:
 
-```ts
-defineAgent({
-  // ...
-  mcp: { hosts: ["mcp.example.com"] },
-});
-```
+- **Public**: an `https://` address with a public host name. IP addresses, `localhost` and names of private networks
+  (`.local`, `.internal` and the like) are refused, and redirects are not followed.
+- **Private**: `service://<name>/mcp`, where `<name>` is one of the host's Services, such as an `McpContainer` listed under
+  `bindings.services`. Nothing but the agent can reach it. A server that needs credentials of its own gets them from its
+  container, so they are not entered here.
 
-Only Streamable HTTP over HTTPS is supported, on exactly those hosts (no wildcards, addresses or other ports). The host
-is checked when a server is saved and on every request, and redirects are not followed. Servers are added with a form or
-as JSON, which holds all of them:
+Servers are added with a form or as JSON, which holds all of them:
 
 ```json
 {
@@ -393,7 +385,8 @@ as JSON, which holds all of them:
       "url": "https://mcp.example.com/mcp",
       "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
       "tools": { "search": "auto", "update_page": "confirm" }
-    }
+    },
+    "gitea": { "type": "http", "url": "service://gitea/mcp", "tools": { "list_issues": "auto" } }
   }
 }
 ```
@@ -410,11 +403,35 @@ as JSON, which holds all of them:
   the key makes the saved tokens unreadable, and they must be entered again.
 - **Failures**: a server that cannot be reached is left out of answers, shows its error on the page, and is tried again
   after a minute.
-- **Schedules** cannot use these tools. Neither can a [trigger](#triggers), whose tools are only those its code lists; they
-  reach messages in channels that no trigger covers.
+- **Schedules and triggers** get only the tools their code lists. List a tool of an MCP server by its full name, such as
+  `gitea_list_issues`, in `schedules.tools` or a [trigger](#triggers)'s `tools`; it is used once an admin has added a server
+  of that name and turned the tool on (for a schedule, as `auto`). Schedules made in chat cannot use them. In channels that
+  no trigger covers, messages get every tool that is on.
 
-What such a server returns goes to the model, and a tool on `auto` runs without anyone confirming it, so approve only hosts
-you trust with what the agent reads.
+What a server returns goes to the model, the model sends it what the agent has read, and a tool on `auto` runs without
+anyone confirming it. Whoever holds the admin token can therefore connect the agent to any public server: keep the token
+to people you trust with everything the agent reads, and add only servers you trust with it too.
+
+## Memory
+
+`memory: { enabled: true }` in `defineAgent` gives the agent one memory, shared by all its runs. It is off by default.
+
+- **Saving:** a message run gets a built-in `remember` tool, which adds a note or replaces an outdated one at once, without
+  Confirm. The agent decides what to save, under a fixed rule in the SDK that the admin cannot edit. A trigger must list
+  `remember` in its `tools` for its runs to save. Scheduled runs and the admin chat never can. Turning `remember` off under
+  [Tools](#tools) stops all saving; the notes are still read.
+- **Reading:** every run, scheduled ones included, gets all the notes in its system prompt as data: one JSON object per line
+  inside `<memory>`, so a note's text cannot end the block. The agent's prompt and fresh tool results win over notes.
+- **Limits in code:** 500 characters a note, 8,000 in all. When the memory is full, saving is refused until a note is
+  replaced, shortened or deleted. A note with an email address or a phone number is refused, as far as patterns can find
+  them; names and other personal data are left to the rule.
+- **People's notes win:** the agent cannot replace a note that was added or edited in the admin.
+- **Where a note came from:** a note from chat keeps a link and the last few messages of the conversation (5 at most, cut to
+  300 characters each, emails and phone numbers redacted). Only the admin API shows them; the model never gets them. They are
+  kept as long as the note, not for `retentionDays`, and are deleted with it.
+- Every save, replacement, edit and deletion is audited as `memory_change`.
+
+Anyone who can talk to the agent can lead it to save a note that every later run reads. Look through the notes in the admin.
 
 ## Schedules
 
@@ -455,7 +472,7 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 
 | Method and path | Does |
 | --- | --- |
-| `GET /agent` | the agent's name, channels, retention, schedule settings and the tools a schedule may use |
+| `GET /agent` | the agent's name, channels, retention, whether it has a memory, schedule settings and the tools a schedule may use |
 | `GET /runtime` | where the agent runs: the host, its components, whether each channel is connected, and when its clock last ticked |
 | `POST /chat` | answers `{ messages: [{ role, text }] }`, the conversation with the question last, as Server-Sent Events (see Chat); 429 over the hourly limit |
 | `POST /chat/confirmations/:id` | `{ action: "confirm" \| "cancel" }` for a tool call of the chat; returns how the tool ended, or 409 when it was already answered or expired |
@@ -483,6 +500,9 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | `GET /evals/runs?limit=` | the latest runs, newest first, with their totals |
 | `POST /evals/runs` | starts a run and returns it (202): `{ model?: { provider, model } }`, one of the models above, else the live one. 409 while another run is in progress, 429 when the day's runs are used up, 422 when the test database or a toolkit is not as it should be |
 | `GET /evals/runs/:id` | one run: each case with its tries, and the `snapshot` it was made with |
+| `GET /memory` | the notes, with where each came from, and the characters used |
+| `POST /memory` | adds a note: `{ text }` |
+| `PATCH`, `DELETE /memory/:id` | changes a note with `{ text, version }` (409 if it changed since `version`), or deletes it |
 | `GET /schedules` | every schedule, whatever its source |
 | `POST /schedules` | creates one: `{ name, channelId, prompt, tools, cron, timezone?, quiet?, enabled? }` |
 | `POST /schedules/preview` | the next run times of `{ cron, timezone?, count? }` |
@@ -494,14 +514,14 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 Code schedules can be paused, resumed and run, and their prompt changed (`codePrompt` is then the one in code), but any
 other edit and deleting them is refused (409); chat schedules can be
 deleted, paused and run. Errors are `{ "error": { "code", "message", "fields"? } }`: 401 without the token,
-404 for an unknown schedule or trigger (or when no token is set), 409 for a conflict or when schedules are off, 422
-with the problem per field, and 429 for a limit. Changes are audited as `schedule_change`, `trigger_change`, `prompt_change`,
+404 for an unknown schedule, trigger or note (or when no token is set), 409 for a conflict or when schedules or memory are off, 422
+with the problem per field, and 429 for a limit. Changes are audited as `schedule_change`, `trigger_change`, `memory_change`, `prompt_change`,
 `model_change`, `provider_key_change`, `tool_change` and `mcp_change`, and a started eval run as `eval_run`.
 
 ### Admin UI
 
 The Cloudflare host serves a page at `/admin` with the agent's prompt (edit, version history, back to the default), its
-triggers (instructions, runs, pause and resume), its schedules (list, create, edit, change a code schedule's prompt,
+memory (read, add, edit and delete notes), its triggers (instructions, runs, pause and resume), its schedules (list, create, edit, change a code schedule's prompt,
 pause, resume, run, delete and run history), its tools (turn off or on, add Confirm, change the description, version
 history), its MCP servers (add and edit with a form or as JSON, turn their tools on or off, check the connection, remove)
 and its model (provider, model, effort, history, back to the deployment's, and provider keys). Its Runtime page shows where the agent runs,
@@ -515,7 +535,8 @@ The Chat page talks to the agent directly. Whoever holds the admin token can the
 can read, and confirm what they can write. `api: false` turns off the whole API, and the chat with it.
 
 - A question gets the agent's prompt, model, limits and all its tools, like one in a channel that no trigger covers:
-  triggers and their instructions do not apply, nor does `access`, and nothing is posted in a channel. The `schedule_*` tools are left out, since a schedule posts where it was made.
+  triggers and their instructions do not apply, nor does `access`, and nothing is posted in a channel. The `schedule_*` tools are left out, since a schedule posts where it was made, and so is `remember`: admins
+  write notes on the Agent page.
 - `policy.limits.questionsPerHour` is one budget for the whole chat, not per person: everyone shares the token.
 - A tool that needs Confirm shows its preview with Confirm and Cancel. The page can answer only its own, not one that
   someone asked for in a channel.
@@ -661,14 +682,15 @@ Always on; nothing in `defineAgent` turns them off.
 | Limits | `steps` model calls and `maxTokens` tokens (input and output) per question; `questionsPerHour` per asker. |
 | Result size | Every tool result is cut to `resultRows` (200) rows and `resultBytes` (16 KiB) before the model sees it, with a note saying what was cut. |
 | Mentions | Every send and edit pings no one (on Discord, `allowed_mentions: { parse: [] }`), and `@everyone`/`@here` are defused in the text too. |
-| Confirm | A tool with `approval: "confirm"` (and every MCP tool not listed in `read`) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
+| Confirm | A tool with `approval: "confirm"` (and every MCP tool an admin has not set to run at once) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
 | Triggers | A run gets only its trigger's tools; a paused trigger answers nothing in its channels. |
+| Memory | Off by default. Notes reach the model as data, are capped in size, and are refused if they hold an email or phone number. Scheduled runs and the admin chat cannot save. |
 | Schedules | Off by default. Runs use only `schedules.tools`, never the schedule tools, at most every `minIntervalMinutes` (chat schedules hourly). A chat schedule (`schedule_create`, itself confirmed) expires after 30 days and counts against its creator's hourly limit; API and code schedules share `maxRunsPerDay` and get no Confirm tools. Every run re-checks its channel against `access`. |
-| Added MCP servers | Off unless the code lists `mcp.hosts`. Requests go only to those hosts, over HTTPS and without redirects. Tools start off, turn off when the server changes them, and are not available to schedules. Tokens are encrypted and sent only to their server's host. |
+| MCP servers | Only admins add them. Requests go to public host names over HTTPS without redirects, or to the private services the host binds. Tools start off, turn off when the server changes them, and reach schedules and triggers only if the code lists them. Tokens are encrypted and sent only to their server's host. |
 | Evals | Off unless the code passes a suite. They get fakes and named test databases, never the live ones; one run at a time, `runsPerDay` a day. |
 | Admin API | Answers nothing until a bearer token of 32+ characters is set; compares it in constant time; the token is not one of the tools' secrets. |
 | Audit | A row for every message, tool call (with arguments), refusal, confirmation, reply (with its provider and model) and change made through the admin API, purged after `retentionDays`. |
-| Model input | Only the prompt, the thread and tool results. Secrets, ids and configuration stay out of the context. |
+| Model input | Only the prompt, the memory's notes, the thread and tool results. Secrets, ids and configuration stay out of the context. |
 
 ## Ports
 

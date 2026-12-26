@@ -1,15 +1,15 @@
 import { z } from "zod";
 import type { JsonSchema } from "../models/types.js";
-import type { Outbound, Scheduler } from "../ports.js";
+import type { Outbound, Scheduler, Services } from "../ports.js";
 import type { AgentStore, AuditKind, McpConfigVersion, McpSecret } from "../store-sql/index.js";
 import { objectCheck, objectSchema, TOOL_NAME, type McpToolInfo } from "../toolkits/mcp-client/index.js";
 import { RemoteMcpClient } from "../toolkits/mcp-client/remote.js";
-import { mcpHostAllowed, type Agent, type Approval, type Tool } from "./define.js";
+import type { Agent, Approval, Tool } from "./define.js";
 import { parseInput } from "./input.js";
-import { deserialize, fillHeaders, hostOf, parseMcpServers, secretNames, serialize, toJson, type McpConfig, type McpServerConfig, type McpServersJson, type McpToolGrant } from "./mcp-config.js";
+import { deserialize, fillHeaders, hostOf, isPublicHost, parseMcpServers, secretNames, serialize, serviceOf, toJson, type McpConfig, type McpServerConfig, type McpServersJson, type McpToolGrant } from "./mcp-config.js";
 import { ScheduleError } from "./schedule-service.js";
 import { SCHEDULE_TOOL_NAMES } from "./schedules.js";
-import { MAX_TOOL_DESCRIPTION, type ToolsView } from "./tool-service.js";
+import { MAX_TOOL_DESCRIPTION } from "./tool-service.js";
 import { createVault, MIN_ENCRYPTION_KEY } from "./vault.js";
 
 /** How long a server's tool list is used before it is asked again: the longest a changed tool stays on unreviewed. */
@@ -17,6 +17,8 @@ export const MCP_LIST_TTL_MS = 5 * 60_000;
 /** How long a server that failed is left alone, so that it does not slow every answer. */
 export const MCP_RETRY_MS = 60_000;
 const MAX_LISTED = 500;
+/** A private service may be a container that starts with the first request. */
+const SERVICE_TIMEOUT_MS = 60_000;
 const NO_KEY = `this agent has no encryption key, so it cannot store tokens; set one of at least ${MIN_ENCRYPTION_KEY} random characters (on Cloudflare, the AGENT_ENCRYPTION_KEY secret)`;
 
 const secretValue = z
@@ -57,7 +59,7 @@ export interface McpToolView {
   inputSchema: JsonSchema;
   state: McpToolState;
   approval: Approval;
-  /** Send it back as `reviewed` to turn the tool on; null for a server in code. */
+  /** Send it back as `reviewed` to turn the tool on; null while the server does not list it. */
   fingerprint: string | null;
   /** The description that was reviewed, when the tool has changed since. */
   reviewedDescription: string | null;
@@ -66,9 +68,7 @@ export interface McpToolView {
 
 export interface McpServerView {
   name: string;
-  /** `code` servers are defined in the agent's code: their tools are changed with `PUT /tools/:name`. */
-  source: "admin" | "code";
-  url: string | null;
+  url: string;
   status: "connected" | "failed" | "off";
   error: string | null;
   /** Names and dates only. */
@@ -77,9 +77,8 @@ export interface McpServerView {
 }
 
 export interface McpView {
-  /** The code approves hosts, so servers can be added here. */
-  editable: boolean;
-  hosts: string[];
+  /** Private services a server can be, as `service://<name>/mcp`. */
+  services: string[];
   canStoreTokens: boolean;
   config: McpServersJson;
   version: number;
@@ -117,8 +116,8 @@ export interface McpServiceDeps {
   store: AgentStore;
   clock: Scheduler;
   outbound: Outbound | undefined;
+  services: Services;
   encryptionKey: string | undefined;
-  codeTools(): Promise<ToolsView>;
   /** The names of the tools in code, which an added server cannot take over. */
   codeNames(): Promise<string[]>;
   audit(kind: AuditKind, actorId: string | null, channelId: string | null, data: Record<string, unknown>): Promise<void>;
@@ -177,7 +176,7 @@ function diff(before: McpConfig, after: McpConfig, secrets: Record<string, Recor
 
 export function createMcpService(deps: McpServiceDeps): McpService {
   const { agent, store } = deps;
-  const settings = agent.mcp;
+  const services = () => deps.services.names();
   const vault = createVault(deps.encryptionKey, "mcp secrets");
   const now = () => deps.clock.now();
   /** By server: the last answer, kept while the server's address, headers and tokens stay the same. */
@@ -196,8 +195,9 @@ export function createMcpService(deps: McpServiceDeps): McpService {
   async function connect(name: string, server: McpServerConfig, secrets: McpSecret[], given: Record<string, string>): Promise<Listing> {
     const host = hostOf(server);
     try {
-      if (!deps.outbound) throw new Error("this host of the agent cannot reach remote servers");
-      if (!mcpHostAllowed(settings, host)) throw new Error(`${host} is no longer approved in the agent's code`);
+      const service = serviceOf(server);
+      if (service === undefined && !deps.outbound) throw new Error("this host of the agent cannot reach public servers");
+      if (service === undefined ? !isPublicHost(host) : !services().includes(service)) throw new Error(`the agent cannot reach ${host}`);
       const values = new Map<string, string>();
       for (const secret of secretNames(server)) {
         const saved = savedFor(secrets, name, secret, host);
@@ -205,7 +205,13 @@ export function createMcpService(deps: McpServiceDeps): McpService {
         if (!value) throw new Error(saved ? `the saved ${secret} cannot be read with the agent's encryption key; enter it again` : `${secret} has no saved value; enter it`);
         values.set(secret, value);
       }
-      const client = new RemoteMcpClient({ outbound: deps.outbound, host, url: server.url, headers: fillHeaders(server, values), secrets: [...values.values()] });
+      const client = new RemoteMcpClient({
+        ...(service === undefined
+          ? { outbound: deps.outbound!, host, url: server.url }
+          : { outbound: deps.services, host: service, url: server.url.replace(/^service:/, "http:"), timeoutMs: SERVICE_TIMEOUT_MS }),
+        headers: fillHeaders(server, values),
+        secrets: [...values.values()],
+      });
       const listed = (await client.listTools()).filter((info) => typeof info?.name === "string" && info.name.length <= 128).slice(0, MAX_LISTED);
       const unique = [...new Map(listed.toReversed().map((info) => [info.name, info])).values()].toReversed();
       const clean = unique.map((info) => ({ ...info, description: typeof info.description === "string" ? info.description : "" }));
@@ -277,40 +283,14 @@ export function createMcpService(deps: McpServiceDeps): McpService {
 
   const takenNames = async () => new Set([...(await deps.codeNames()), ...SCHEDULE_TOOL_NAMES]);
 
-  function codeServers(code: ToolsView): McpServerView[] {
-    const servers = new Map<string, McpServerView>();
-    for (const toolkit of agent.tools) {
-      if (toolkit.kind !== "toolkit" || !toolkit.mcpService) continue;
-      const name = toolkit.mcpService;
-      const error = code.errors.find((e) => e.toolkit === toolkit.name)?.error ?? null;
-      const tools = code.tools
-        .filter((tool) => tool.toolkit === toolkit.name)
-        .map((tool): McpToolView => ({
-          name: tool.name,
-          toolName: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-          state: tool.enabled ? "on" : "off",
-          approval: tool.approval,
-          fingerprint: null,
-          reviewedDescription: null,
-          problem: null,
-        }));
-      servers.set(name, { name, source: "code", url: null, status: error ? "failed" : "connected", error, secrets: [], tools });
-    }
-    return [...servers.values()];
-  }
-
   async function view(fresh: boolean): Promise<McpView> {
-    const [{ saved, config, secrets }, code, taken] = await Promise.all([state(), deps.codeTools(), takenNames()]);
-    const added = settings
-      ? await Promise.all(
+    const [{ saved, config, secrets }, taken] = await Promise.all([state(), takenNames()]);
+    const servers = await Promise.all(
           [...config].map(async ([name, server]): Promise<McpServerView> => {
             const listing = server.disabled ? undefined : await listingOf(name, server, secrets, fresh ? Infinity : (saved?.createdAt ?? 0));
             const error = listing && "error" in listing ? listing.error : null;
             return {
               name,
-              source: "admin",
               url: server.url,
               status: server.disabled ? "off" : error ? "failed" : "connected",
               error,
@@ -321,28 +301,24 @@ export function createMcpService(deps: McpServiceDeps): McpService {
               tools: toolViews(name, server, listing, taken),
             };
           }),
-        )
-      : [];
+        );
     return {
-      editable: settings !== undefined,
-      hosts: [...(settings?.hosts ?? [])],
+      services: services(),
       canStoreTokens: vault !== undefined,
-      config: toJson(settings ? config : new Map()),
+      config: toJson(config),
       version: saved?.version ?? 0,
       updatedAt: saved ? iso(saved.createdAt) : null,
       updatedBy: saved?.createdBy ?? null,
-      servers: [...added, ...codeServers(code)],
+      servers,
     };
   }
 
   /** Reads an edit against what is saved: the new configuration, with what stays reviewed, and the tokens it brings. */
   async function readEdit(input: unknown) {
-    if (!settings) throw new ScheduleError("off", "servers can be added here only when the agent's code lists the approved hosts in mcp.hosts");
     const edit = parseInput(mcpInput, input);
     const current = await state();
     if (edit.version !== (current.saved?.version ?? 0)) throw new ScheduleError("conflict", "the servers were changed after you opened them");
-    const inCode = new Set(agent.tools.flatMap((tool) => (tool.kind === "toolkit" && tool.mcpService ? [tool.mcpService] : [])));
-    const config = parseMcpServers(edit.config, settings, inCode);
+    const config = parseMcpServers(edit.config, services());
 
     const fields: Record<string, string> = {};
     for (const [name, server] of config) {
@@ -378,7 +354,6 @@ export function createMcpService(deps: McpServiceDeps): McpService {
 
   return {
     async tools() {
-      if (!settings) return [];
       const { saved, config, secrets } = await state();
       const active = [...config].filter(([, server]) => !server.disabled && server.tools.size > 0);
       if (!active.length) return [];

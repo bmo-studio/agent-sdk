@@ -6,11 +6,9 @@ import {
   httpsOutbound,
   MCP_LIST_TTL_MS,
   MCP_RETRY_MS,
-  mcpTools,
   type AdminApi,
   type McpServerView,
   type McpToolView,
-  type Services,
   type SqlStore,
 } from "../src/index.js";
 import { callTool, createHarness, lastToolResult, nodeSqliteStore, reply, scriptedModel, type Harness, type HarnessOptions, type ScriptedModel } from "../src/testing/index.js";
@@ -22,7 +20,6 @@ const TOKEN = "docs-secret-0123456789";
 const URL_ = "https://mcp.example.com/mcp";
 const agent = defineAgent({
   ...echoAgent,
-  mcp: { hosts: ["mcp.example.com", "other.example.com"] },
   policy: { limits: { ...echoAgent.policy.limits, questionsPerHour: 100 } },
 });
 
@@ -85,7 +82,14 @@ beforeEach(async () => {
 });
 
 describe("adding an MCP server", () => {
-  it("does not reach a trigger, whose tools are only those its code lists", async () => {
+  it("reaches a trigger only with the tools its code lists", async () => {
+    const channel = echoAgent.access.channels[0]!;
+    await setup({ agent: defineAgent({ ...agent, triggers: [{ key: "chat", name: "Chat", on: "message", channels: [channel], prompt: "Echo.", tools: ["echo", "docs_search"] }] }) });
+    await saveReviewed(open({ tools: { search: "auto", read_page: "auto" } }), 0);
+    expect(await names()).toEqual(["docs_search"]);
+  });
+
+  it("does not reach a trigger whose code does not list its tools", async () => {
     const channel = echoAgent.access.channels[0]!;
     await setup({ agent: defineAgent({ ...agent, triggers: [{ key: "chat", name: "Chat", on: "message", channels: [channel], prompt: "Echo.", tools: ["echo"] }] }) });
     await saveReviewed(open({ tools: { search: "auto" } }), 0);
@@ -98,9 +102,9 @@ describe("adding an MCP server", () => {
     remote.server.authorization = `Bearer ${TOKEN}`;
     const added = await saveReviewed(docs(), 0, { secrets });
     expect(added.preview).toMatchObject({ changes: [{ server: "docs", changes: [`Added at ${URL_}`, "New value for DOCS_TOKEN"] }], review: [], warnings: [] });
-    expect(added.saved).toMatchObject({ version: 1, updatedBy: "Lan", editable: true, canStoreTokens: true });
+    expect(added.saved).toMatchObject({ version: 1, updatedBy: "Lan", canStoreTokens: true });
     const view = await server();
-    expect(view).toMatchObject({ source: "admin", status: "connected", error: null, secrets: [{ name: "DOCS_TOKEN", savedBy: "Lan" }] });
+    expect(view).toMatchObject({ status: "connected", error: null, secrets: [{ name: "DOCS_TOKEN", savedBy: "Lan" }] });
     expect(states(view)).toEqual({ search: "off", read_page: "off", delete_page: "off" });
     expect(view.tools.every((t) => t.approval === "confirm")).toBe(true);
     expect(await names()).toEqual([]);
@@ -150,9 +154,14 @@ describe("adding an MCP server", () => {
   it.each([
     ["a local command", { command: "npx", args: ["x"] }, "mcpServers.docs", /local command, which is not supported/],
     ["plain http", { url: "http://mcp.example.com/mcp" }, "mcpServers.docs.url", /https/],
-    ["a host that is not approved", { url: "https://evil.example.com/mcp" }, "mcpServers.docs.url", /not approved in the agent's code/],
-    ["an approved host on another port", { url: "https://mcp.example.com:8443/mcp" }, "mcpServers.docs.url", /not approved/],
-    ["an approved host as a user name", { url: "https://mcp.example.com@evil.example.com/" }, "mcpServers.docs.url", /user name/],
+    ["an address", { url: "https://10.0.0.1/mcp" }, "mcpServers.docs.url", /not a public host/],
+    ["an IPv6 address", { url: "https://[::1]/mcp" }, "mcpServers.docs.url", /not a public host/],
+    ["an address written as a number", { url: "https://2130706433/mcp" }, "mcpServers.docs.url", /not a public host/],
+    ["localhost", { url: "https://localhost/mcp" }, "mcpServers.docs.url", /not a public host/],
+    ["a name of a private network", { url: "https://metadata.google.internal/mcp" }, "mcpServers.docs.url", /not a public host/],
+    ["a name of a private network with a port", { url: "https://printer.local:8443/mcp" }, "mcpServers.docs.url", /not a public host/],
+    ["a private service the agent does not have", { url: "service://gitea/mcp" }, "mcpServers.docs.url", /no private services/],
+    ["a host as a user name", { url: "https://mcp.example.com@evil.example.com/" }, "mcpServers.docs.url", /user name/],
     ["a token in the address", { url: `${URL_}?key=${TOKEN}` }, "mcpServers.docs.url", /header/],
     ["another transport", { url: URL_, type: "sse" }, "mcpServers.docs.type", /Streamable HTTP/],
     ["a token written in a header", { url: URL_, headers: { Authorization: `Bearer ${TOKEN}` } }, "mcpServers.docs.headers.Authorization", /in place of the token/],
@@ -358,16 +367,7 @@ describe("a server that changes or fails", () => {
   });
 });
 
-describe("the hosts approved in code", () => {
-  it("are checked again when the server is used, after a deploy that drops one", async () => {
-    await saveReviewed(docs({ tools: { search: "auto" } }), 0, { secrets });
-    await setup({ store, agent: defineAgent({ ...agent, mcp: { hosts: ["other.example.com"] } }) });
-    remote.requests.length = 0;
-    expect(await names()).toEqual([]);
-    expect((await server()).error).toContain("no longer approved");
-    expect(remote.requests).toEqual([]);
-  });
-
+describe("the hosts of public servers", () => {
   it("are the only ones a request reaches: a redirect is not followed", async () => {
     for (const location of ["https://evil.example.com/mcp", "https://mcp.example.com/other"]) {
       remote.server.respond = () => new Response(null, { status: 307, headers: { location } });
@@ -386,83 +386,46 @@ describe("the hosts approved in code", () => {
     await outbound.fetch("mcp.example.com", new Request(URL_));
     expect(sent).toEqual([URL_]);
   });
-
-  it("must be plain host names", () => {
-    for (const host of ["*.example.com", "https://mcp.example.com", "localhost", "127.0.0.1", "MCP.example.com", "mcp.example.com:443", "a.com/path"]) {
-      expect(() => defineAgent({ ...echoAgent, mcp: { hosts: [host] } })).toThrow(/plain host name/);
-    }
-    expect(() => defineAgent({ ...echoAgent, mcp: { hosts: [] } })).toThrow(/empty/);
-  });
 });
 
 describe("schedules", () => {
-  it("never get the tools of an added server, even when the code lists the name", async () => {
-    const channel = agent.access.channels[0]!;
-    await setup({
-      agent: defineAgent({
-        ...agent,
-        schedules: {
-          enabled: true,
-          tools: ["echo", "docs_search"],
-          definitions: [
-            { key: "both", name: "Both", cron: "0 9 * * 1", channel, prompt: "x", tools: ["echo", "docs_search"] },
-            { key: "only", name: "Only", cron: "0 9 * * 1", channel, prompt: "x", tools: ["docs_search"] },
-          ],
-        },
-      }),
-    });
+  const channel = agent.access.channels[0]!;
+  const scheduled = defineAgent({
+    ...agent,
+    schedules: {
+      enabled: true,
+      tools: ["echo", "docs_search", "docs_read_page"],
+      definitions: [
+        { key: "both", name: "Both", cron: "0 9 * * 1", channel, prompt: "x", tools: ["echo", "docs_search"] },
+        { key: "asks", name: "Asks", cron: "0 9 * * 1", channel, prompt: "x", tools: ["docs_read_page"] },
+      ],
+    },
+  });
+  const usable = async () => (await h.runtime.schedules.info()).schedules.tools.map((t) => t.name);
+
+  it("get the tools the code lists by name, once an admin turns them on without Confirm", async () => {
+    await setup({ agent: scheduled });
     await h.tick();
-    await saveReviewed(open({ tools: { search: "auto" } }), 0);
-    expect(await names()).toEqual(["docs_search"]);
-    expect(model.requests.at(-1)!.tools.find((t) => t.name === "schedule_create")!.description).toContain("these tools: echo.");
+    expect(await usable()).toEqual(["echo"]);
+    await saveReviewed(open({ tools: { search: "auto", read_page: "confirm", delete_page: "auto" } }), 0);
+    expect(await usable()).toEqual(["echo", "docs_search"]);
+    model.push(callTool("docs_search", { query: "x" }), reply("ran"));
+    await h.runtime.schedules.runNow("code:both", "x");
+    await h.drain();
+    expect(model.requests.at(-1)!.tools.map((t) => t.name)).toEqual(["echo", "docs_search"]);
+    expect(remote.calls()).toEqual([{ name: "search", arguments: { query: "x" } }]);
+    await h.runtime.schedules.runNow("code:asks", "x");
+    await h.drain();
+    expect((await h.runtime.schedules.runs("code:asks"))[0]).toMatchObject({ status: "refused", detail: expect.stringContaining("docs_read_page needs Confirm") });
+  });
+
+  it("run without a tool whose server is off", async () => {
+    await setup({ agent: scheduled });
+    await h.tick();
+    await saveReviewed(open({ disabled: true, tools: { search: "auto" } }), 0);
     model.push(reply("ran"));
     await h.runtime.schedules.runNow("code:both", "x");
     await h.drain();
     expect(model.requests.at(-1)!.tools.map((t) => t.name)).toEqual(["echo"]);
-    await h.runtime.schedules.runNow("code:only", "x");
-    await h.drain();
-    expect((await h.runtime.schedules.runs("code:only"))[0]).toMatchObject({ status: "refused" });
-    expect((await h.runtime.schedules.info()).schedules.tools.map((t) => t.name)).toEqual(["echo"]);
-  });
-});
-
-describe("servers in code", () => {
-  const services: Services = {
-    names: () => ["gitea", "broken"],
-    async fetch(service, request) {
-      if (service === "broken") return new Response("no container", { status: 500 });
-      const { id, method } = (await request.json()) as { id?: number; method: string };
-      const tools = ["issue_read", "create_issue", "delete_repo"].map((name) => ({ name, description: name, inputSchema: { type: "object" } }));
-      return id === undefined ? new Response(null, { status: 202 }) : Response.json({ jsonrpc: "2.0", id, result: method === "tools/list" ? { tools } : {} });
-    },
-  };
-  const tools = [...echoAgent.tools, mcpTools({ service: "gitea", allow: ["issue_read", "create_issue"], read: ["issue_read"] }), mcpTools({ service: "broken", allow: ["x"] })];
-
-  it("are all the page shows without the opt-in, and nothing can be added", async () => {
-    await setup({ services, agent: defineAgent({ ...echoAgent, tools }) });
-    await h.runtime.toolSettings.update("create_issue", { enabled: false, approval: null, description: null, version: 0 }, "Lan");
-    const { body } = await call("GET");
-    expect(body).toMatchObject({ editable: false, hosts: [], config: { mcpServers: {} } });
-    expect(body.servers).toMatchObject([
-      { name: "gitea", source: "code", status: "connected", tools: [{ name: "issue_read", state: "on", approval: "auto" }, { name: "create_issue", state: "off", approval: "confirm" }] },
-      { name: "broken", source: "code", status: "failed", error: expect.stringContaining("no container") },
-    ]);
-    const all = (await h.runtime.toolSettings.list()).tools;
-    expect(all.filter((t) => t.mcpServer === "gitea").map((t) => t.name)).toEqual(["issue_read", "create_issue"]);
-    expect(all.find((t) => t.name === "echo")).toMatchObject({ mcpServer: null });
-    expect(await call("PUT", "", { config: open(), version: 0 })).toMatchObject({ status: 409, body: { error: { code: "off" } } });
-    expect(remote.requests).toEqual([]);
-  });
-
-  it("keep their names, and servers saved before an opt-in was removed are not used", async () => {
-    await setup({ services, agent: defineAgent({ ...agent, tools }) });
-    const clash = await call("PUT", "", { config: { mcpServers: { gitea: { url: URL_ } } }, version: 0 });
-    expect(clash.body.error.fields["mcpServers.gitea"]).toContain("server in the agent's code");
-    await saveReviewed(open({ tools: { search: "auto" } }), 0);
-    await setup({ store, services, agent: defineAgent({ ...echoAgent, tools }) });
-    remote.requests.length = 0;
-    expect(await names()).toEqual([]);
-    expect((await call("GET")).body.servers.map((s: McpServerView) => s.name)).toEqual(["gitea", "broken"]);
-    expect(remote.requests).toEqual([]);
   });
 });

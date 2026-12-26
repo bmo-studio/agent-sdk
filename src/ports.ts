@@ -79,7 +79,7 @@ export interface Services {
 
 /**
  * Fetch to public HTTPS hosts, for the MCP servers that admins add. It reaches only `host`, which the caller has
- * checked against the hosts approved in code, and never follows a redirect. Build one with `httpsOutbound`.
+ * checked to be a public name, and never follows a redirect. Build one with `httpsOutbound`.
  */
 export interface Outbound {
   fetch(host: string, request: Request): Promise<Response>;

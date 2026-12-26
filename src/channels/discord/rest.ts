@@ -169,6 +169,10 @@ export class DiscordChat implements ChatApi {
     return [...(starter ? [starter] : []), ...earlier].map((m) => contextMessage(m, botId));
   }
 
+  link(guildId: string, channelId: string, messageId?: string): string {
+    return `https://discord.com/channels/${[guildId, channelId, ...(messageId ? [messageId] : [])].join("/")}`;
+  }
+
   typing(channelId: string): Promise<void> {
     return this.rest.typing(channelId);
   }

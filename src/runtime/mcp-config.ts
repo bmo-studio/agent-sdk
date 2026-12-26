@@ -1,4 +1,4 @@
-import { mcpHostAllowed, type Approval, type McpSettings } from "./define.js";
+import type { Approval } from "./define.js";
 import { ScheduleError } from "./schedule-service.js";
 
 const MAX_SERVERS = 20;
@@ -43,7 +43,26 @@ export interface McpServerConfig {
 
 export type McpConfig = Map<string, McpServerConfig>;
 
-export const hostOf = (server: McpServerConfig): string => new URL(server.url).host;
+/** `service://<name>/<path>`: a private service bound to the agent's host, such as an MCP container. */
+const SERVICE = "service:";
+
+/** The name of the private service a server is, or undefined for a public one. */
+export function serviceOf(server: McpServerConfig): string | undefined {
+  const url = new URL(server.url);
+  return url.protocol === SERVICE ? url.host : undefined;
+}
+
+/** Who gets a server's tokens. A private service never shares one with a public host of the same name. */
+export function hostOf(server: McpServerConfig): string {
+  const { protocol, host } = new URL(server.url);
+  return protocol === SERVICE ? `${SERVICE}//${host}` : host;
+}
+
+/** A public name with a letter in its last part: no address, no "localhost", no name of a private network. */
+export function isPublicHost(host: string): boolean {
+  const name = host.replace(/:\d+$/, "");
+  return /^([a-z0-9-]+\.)+[a-z0-9-]*[a-z][a-z0-9-]*$/.test(name) && !/\.(localhost|local|internal|intranet|lan|home|corp|arpa)$/.test(name);
+}
 
 /** The tokens a server's headers need, by name. */
 export function secretNames(server: McpServerConfig): string[] {
@@ -57,13 +76,17 @@ export function fillHeaders(server: McpServerConfig, values: Map<string, string>
 type Fields = Record<string, string>;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-function urlProblem(value: unknown, settings: McpSettings): string | undefined {
+function urlProblem(value: unknown, services: string[]): string | undefined {
   if (typeof value !== "string" || !URL.canParse(value)) return "enter an address such as https://mcp.example.com/mcp";
   const url = new URL(value);
-  if (url.protocol !== "https:") return "the address must start with https://";
   if (url.username || url.password) return "the address cannot hold a user name or password";
   if (url.search || url.hash) return "the address cannot have a part after ? or #; send a token in a header";
-  if (!mcpHostAllowed(settings, url.host)) return `${url.host} is not approved in the agent's code, which allows ${settings.hosts.join(", ")}`;
+  if (url.protocol === SERVICE) {
+    if (services.includes(url.host)) return undefined;
+    return services.length ? `the agent has no private service named ${url.host}; it has ${services.join(", ")}` : "the agent has no private services";
+  }
+  if (url.protocol !== "https:") return "the address must start with https://";
+  if (!isPublicHost(url.host)) return `${url.host} is not a public host name`;
   return undefined;
 }
 
@@ -77,19 +100,19 @@ function headerProblem(name: string, value: unknown): string | undefined {
   return undefined;
 }
 
-function parseServer(name: string, value: unknown, settings: McpSettings, fields: Fields): McpServerConfig | undefined {
+function parseServer(name: string, value: unknown, services: string[], fields: Fields): McpServerConfig | undefined {
   const at = `mcpServers.${name}`;
   const before = Object.keys(fields).length;
   const fail = (path: string, message: string) => void (fields[path ? `${at}.${path}` : at] ??= message);
   if (!SERVER_NAME.test(name)) fail("", "a name has letters, digits and dashes, 32 at most");
   if (!isRecord(value)) return fail("", "must be an object"), undefined;
-  if ("command" in value) return fail("", "starts a local command, which is not supported; only servers at an https address are"), undefined;
+  if ("command" in value) return fail("", "starts a local command, which is not supported; only servers at an https or service address are"), undefined;
   for (const key of Object.keys(value)) {
     if (!["type", "url", "headers", "disabled", "tools"].includes(key)) fail(key, "is not a known field; use type, url, headers, disabled and tools");
   }
   if (value.type !== undefined && value.type !== "http" && value.type !== "streamable-http") fail("type", 'must be "http" (Streamable HTTP)');
   if (value.disabled !== undefined && typeof value.disabled !== "boolean") fail("disabled", "must be true or false");
-  const url = urlProblem(value.url, settings);
+  const url = urlProblem(value.url, services);
   if (url) fail("url", url);
 
   const headers = new Map<string, string>();
@@ -119,8 +142,8 @@ function parseServer(name: string, value: unknown, settings: McpSettings, fields
   return { url: new URL(value.url as string).href, headers, disabled: value.disabled === true, tools };
 }
 
-/** Reads an `mcpServers` block that someone wrote; throws with the problems by field. `taken` are the servers in code. */
-export function parseMcpServers(input: unknown, settings: McpSettings, taken: Set<string>): McpConfig {
+/** Reads an `mcpServers` block that someone wrote; throws with the problems by field. `services` are the private ones it may name. */
+export function parseMcpServers(input: unknown, services: string[]): McpConfig {
   const fields: Fields = {};
   const config: McpConfig = new Map();
   const block = isRecord(input) ? input.mcpServers : undefined;
@@ -130,8 +153,7 @@ export function parseMcpServers(input: unknown, settings: McpSettings, taken: Se
     const entries = Object.entries(block);
     if (entries.length > MAX_SERVERS) fields.mcpServers = `at most ${MAX_SERVERS} servers`;
     for (const [name, value] of entries) {
-      if (taken.has(name)) fields[`mcpServers.${name}`] = "is the name of a server in the agent's code";
-      const server = parseServer(name, value, settings, fields);
+      const server = parseServer(name, value, services, fields);
       if (server) config.set(name, server);
     }
   }

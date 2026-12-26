@@ -3,11 +3,12 @@ import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets,
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus, type TriggerRunStatus } from "../store-sql/index.js";
 import { ADMIN_CHAT, createChatService, type ChatEvent, type ChatService } from "./chat-service.js";
 import type { ChatApi } from "./chat.js";
-import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
+import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, REMEMBER, type Agent, type Asker, type PlatformAccess, type Tool, type ToolContext } from "./define.js";
 import { createHostService, type Host, type HostService } from "./host.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
 import { createMcpService, type McpService } from "./mcp-service.js";
 import { createModelService, type ModelService } from "./model-service.js";
+import { createMemoryService, type MemoryService } from "./memory.js";
 import { platformOf, prefixedChat } from "./platforms.js";
 import { createPromptService, type PromptService } from "./prompt-service.js";
 import { createScheduleService, type ScheduleService } from "./schedule-service.js";
@@ -55,6 +56,8 @@ export interface Runtime {
   readonly prompt: PromptService;
   /** Message triggers: their state, runs and prompts. */
   readonly triggers: TriggerService;
+  /** The agent's memory. */
+  readonly memory: MemoryService;
   /** The tools in code and the settings saved for them. */
   readonly toolSettings: ToolService;
   /** The MCP servers in code and those added through the admin API. */
@@ -168,12 +171,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     bytes: agent.policy.limits.resultBytes ?? DEFAULT_RESULT_LIMITS.bytes,
   };
   const schedulesOn = agent.schedules?.enabled === true;
+  const memoryOn = agent.memory?.enabled === true;
   let loaded: Promise<ToolCatalog> | undefined;
 
   const now = () => deps.clock.now();
   const chats = Object.fromEntries(Object.entries(deps.chats ?? {}).map(([name, chat]) => [name, prefixedChat(name, chat)]));
   /** The API of the platform a channel is on. */
   const chatOf = (channelId: string): ChatApi => platformOf(chats, channelId)?.value ?? deps.chat;
+  const accessOf = (channelId: string): PlatformAccess => platformOf(agent.access.platforms, channelId)?.value ?? agent.access;
   const audit = (kind: AuditKind, actorId: string | null, channelId: string | null, data: Record<string, unknown>) =>
     store.audit(now(), kind, actorId, channelId, data);
 
@@ -181,18 +186,19 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const tools: ToolCatalog["tools"] = [];
     const errors: ToolCatalog["errors"] = [];
     const names = new Set<string>();
-    const add = (tool: Tool, toolkit: string | null, mcpServer: string | null) => {
+    const add = (tool: Tool, toolkit: string | null) => {
+      if (memoryOn && tool.name === REMEMBER) return log(`tool ${REMEMBER} is built in; the agent's own is left out`);
       if (names.has(tool.name)) return log(`tool ${tool.name} is defined twice; the first is kept`);
       names.add(tool.name);
-      tools.push({ tool, toolkit, mcpServer });
+      tools.push({ tool, toolkit });
     };
     for (const entry of agent.tools) {
       if (entry.kind === "tool") {
-        add(entry, null, null);
+        add(entry, null);
         continue;
       }
       try {
-        for (const tool of await entry.load({ services: deps.services, secrets: deps.secrets })) add(tool, entry.name, entry.mcpService ?? null);
+        for (const tool of await entry.load({ services: deps.services, secrets: deps.secrets })) add(tool, entry.name);
       } catch (error) {
         log(`toolkit ${entry.name} did not load: ${String(error)}`);
         await audit("error", null, null, { toolkit: entry.name, error: String(error) });
@@ -209,7 +215,10 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     store,
     clock: deps.clock,
     catalog: () => (loaded ??= loadTools()),
-    builtIn: (usable) => (schedulesOn && agent.schedules!.chat !== false ? scheduleTools(store, agent.schedules!.tools.filter((name) => usable.has(name))) : []),
+    builtIn: (usable) => [
+      ...(schedulesOn && agent.schedules!.chat !== false ? scheduleTools(store, agent.schedules!.tools.filter((name) => usable.has(name))) : []),
+      ...(memoryOn ? [memory.tool({ messages: [], link: undefined })] : []),
+    ],
     prompt: () => prompt.current(),
     audit,
   });
@@ -219,14 +228,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     store,
     clock: deps.clock,
     outbound: deps.outbound,
+    services: deps.services,
     encryptionKey: deps.encryptionKey,
-    codeTools: () => toolSettings.list(),
     codeNames: async () => (await toolSettings.resolve()).map((t) => t.code.name),
     audit,
     log,
   });
 
-  /** The tools in code that are on: all that a schedule can use. */
+  /** The tools in code that are on. */
   async function codeTools(): Promise<Tool[]> {
     return (await toolSettings.resolve()).filter((t) => t.enabled).map((t) => t.tool);
   }
@@ -258,9 +267,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
   }
 
+  function linkTo(channelId: string, messageId?: string): string | undefined {
+    const { workspace } = accessOf(channelId);
+    return workspace === undefined ? undefined : chatOf(channelId).link?.(workspace, channelId, messageId);
+  }
+
   /** Why someone may not use the agent there. A click is not held to the listed channels: its thread's parent is not known. */
   function refusal(kind: "message" | "click", channelId: string, workspaceId: string | undefined, roles: string[]): string | undefined {
-    const access = platformOf(agent.access.platforms, channelId)?.value ?? agent.access;
+    const access = accessOf(channelId);
     if (workspaceId !== access.workspace) return "workspace";
     if (kind === "message" && !agent.access.channels.includes(channelId)) return "channel";
     const required = access.roles ?? [];
@@ -335,7 +349,8 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const byName = new Map(run.tools.map((tool) => [tool.name, tool]));
     const specs = run.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }));
     const messages: ModelMessage[] = [{ role: "user", content: run.content }];
-    const system = `${await prompt.current()}\n${RULES}${confirmRule(run.tools)}${run.rules ? `\n${run.rules}` : ""}`;
+    const notes = await memory.rules(byName.has(REMEMBER));
+    const system = `${await prompt.current()}\n${RULES}${confirmRule(run.tools)}${notes ? `\n${notes}` : ""}${run.rules ? `\n${run.rules}` : ""}`;
     const { steps, maxTokens } = agent.policy.limits;
     let used = 0;
     let lastText = "";
@@ -467,8 +482,17 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const content: UserPart[] = [...images.map((url) => ({ type: "image" as const, url })), { type: "text", text: question }];
 
     try {
+      // Bound to this run alone, so that a note keeps where it came from.
+      const remember = memory.tool({
+        messages: [
+          ...history,
+          ...(message.replyTo && !history.some((m) => m.text === message.replyTo!.text) ? [message.replyTo] : []),
+          { authorName: message.author.name, fromBot: false, text: message.text, images: [] },
+        ],
+        link: linkTo(target, replyTo),
+      });
       const model = await models.current();
-      const all = await tools();
+      const all = (await tools()).map((tool) => (memoryOn && tool.name === REMEMBER ? { ...tool, run: remember.run } : tool));
       const missing = trigger?.tools.filter((name) => !all.some((tool) => tool.name === name)) ?? [];
       if (missing.length) log(`trigger ${trigger!.key}: no tool named ${missing.join(", ")}`);
       const result = await loop({
@@ -587,12 +611,15 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       return finish("refused", "its channel is no longer one of the agent's channels");
     }
     const listed = new Set(schedule.tools.filter((name) => agent.schedules?.tools.includes(name) && !SCHEDULE_TOOL_NAMES.has(name)));
-    const known = (await toolSettings.resolve()).filter((t) => listed.has(t.code.name));
+    const inCode = (await toolSettings.resolve()).map(({ code, tool, enabled }) => ({ name: code.name, tool, enabled }));
+    const elsewhere = [...listed].some((name) => !inCode.some((t) => t.name === name));
+    const added = elsewhere ? (await mcp.tools()).map((tool) => ({ name: tool.name, tool, enabled: true })) : [];
+    const known = [...inCode, ...added].filter((t) => listed.has(t.name));
     // Nobody waits on a run that was not made in chat, so it gets no tool that needs Confirm.
     const runTools = known.filter((t) => t.enabled && (!operator || t.tool.approval === "auto")).map((t) => t.tool);
     if (!runTools.length) {
       const reasons = schedule.tools.map((name) => {
-        const found = known.find((t) => t.code.name === name);
+        const found = known.find((t) => t.name === name);
         return `${name} ${!found ? "is not available" : !found.enabled ? "is turned off" : "needs Confirm"}`;
       });
       await audit("refusal", asker.id, schedule.channelId, { reason: "tools", schedule: schedule.id });
@@ -651,7 +678,8 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     encryptionKeys: [deps.encryptionKey, deps.fallbackEncryptionKey],
     audit,
   });
-  const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools: codeTools, audit });
+  const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools, audit });
+  const memory = createMemoryService({ agent, store, clock: deps.clock, audit });
   const triggers = createTriggerService({ agent, store, clock: deps.clock, tools, audit });
 
   const chat = createChatService({
@@ -663,14 +691,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     overLimit,
     model: () => models.current(),
     question: (asker, text, history) => questionText({ asker, text, history }),
-    // A schedule posts in the channel it was made in, and this chat is not one.
+    // A schedule posts in the channel it was made in, and this chat is not one. Its admins write notes on the Agent page.
     answer: async ({ asker, text, model, emit, signal }) => {
       const { answer } = await loop({
         asker,
         channelId: ADMIN_CHAT,
         target: ADMIN_CHAT,
         content: [{ type: "text", text }],
-        tools: (await tools()).filter((tool) => !SCHEDULE_TOOL_NAMES.has(tool.name)),
+        tools: (await tools()).filter((tool) => !SCHEDULE_TOOL_NAMES.has(tool.name) && !(memoryOn && tool.name === REMEMBER)),
         model,
         scheduled: false,
         rules: "This question comes from an admin in the agent's admin page, not from a channel. The page shows Markdown, tables included.",
@@ -689,6 +717,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     schedules,
     prompt,
     triggers,
+    memory,
     toolSettings,
     mcp,
     model: models,

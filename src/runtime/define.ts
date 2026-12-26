@@ -31,7 +31,7 @@ export interface ToolContext {
 
 export type ParseResult = { ok: true; value: unknown } | { ok: false; error: string };
 
-/** The runtime's view of a tool, whatever defined it (`defineTool`, a toolkit or an MCP server). */
+/** The runtime's view of a tool, whatever defined it (`defineTool`, a toolkit or an MCP server that an admin added). */
 export interface Tool {
   readonly kind: "tool";
   name: string;
@@ -49,12 +49,10 @@ export interface ToolkitDeps {
   secrets: Secrets;
 }
 
-/** A set of tools that is only known at run time, such as an MCP server's. */
+/** A set of tools that is only known at run time. The tools of MCP servers are not one: admins add those servers. */
 export interface Toolkit {
   readonly kind: "toolkit";
   name: string;
-  /** For the tools of an MCP server: its Services name. The admin UI lists them by server. */
-  mcpService?: string;
   load(deps: ToolkitDeps): Promise<Tool[]>;
 }
 
@@ -138,28 +136,16 @@ export interface AgentDefinition {
   schedules?: ScheduleSettings;
   /** What the agent does when something happens, on top of its prompt. Runs at set times are `schedules`. */
   triggers?: TriggerDefinition[];
-  /** Lets admins add remote MCP servers through the admin API. Leave it out to keep the servers to those in `tools`. */
-  mcp?: McpSettings;
+  /**
+   * One memory for the whole agent, off by default. Message runs get a `remember` tool (unless their trigger leaves it
+   * out) and decide themselves what to save; every run reads the notes; people manage them through the admin API.
+   */
+  memory?: { enabled: boolean };
   audit: { retentionDays: number };
 }
 
-export interface McpSettings {
-  /** The only hosts an added server may be on, such as "mcp.example.com" (with the port unless it is 443). */
-  hosts: string[];
-}
-
-/** The one rule for which hosts added MCP servers may use: checked on saving and again on every request. */
-export function mcpHostAllowed(settings: McpSettings | undefined, host: string): boolean {
-  return settings !== undefined && settings.hosts.includes(host);
-}
-
-function mcpProblems(settings: McpSettings | undefined): string[] {
-  if (!settings) return [];
-  if (!settings.hosts.length) return ["mcp.hosts is empty"];
-  // A name with a letter in its last part: no address, no "localhost", no wildcard.
-  const isHost = (host: string) => /^([a-z0-9-]+\.)+[a-z0-9-]*[a-z][a-z0-9-]*(:\d+)?$/.test(host) && URL.canParse(`https://${host}`) && new URL(`https://${host}`).host === host;
-  return settings.hosts.filter((host) => !isHost(host)).map((host) => `mcp.hosts: ${host} must be a plain host name, such as mcp.example.com`);
-}
+/** The built-in tool that saves to the agent's memory. */
+export const REMEMBER = "remember";
 
 /**
  * Instructions and tools for one kind of event, as a schedule has for a time. The run gets the agent's prompt
@@ -175,7 +161,7 @@ export interface TriggerDefinition {
   channels?: string[];
   /** A string is fixed in code; an `EditablePrompt` can be changed through the admin API. */
   prompt: string | EditablePrompt;
-  /** The only tools a run may use. */
+  /** The only tools a run may use; with `memory` on, list `remember` to let it save notes. */
   tools: string[];
 }
 
@@ -264,9 +250,9 @@ function triggerProblems(definition: AgentDefinition): string[] {
   const problems: string[] = [];
   const keys = new Set<string>();
   const covered = new Set<string>();
-  // A toolkit's tools, and the schedule tools, are only known at run time.
+  // A toolkit's tools, and the schedule tools, are only known at run time. So are those of an added MCP server, all named `<server>_<tool>`.
   const chatSchedules = definition.schedules?.enabled === true && definition.schedules.chat !== false;
-  const names = chatSchedules || definition.tools.some((tool) => tool.kind === "toolkit") ? undefined : new Set(definition.tools.map((tool) => tool.name));
+  const names = chatSchedules || definition.tools.some((tool) => tool.kind === "toolkit") ? undefined : new Set([...definition.tools.map((tool) => tool.name), ...(definition.memory?.enabled ? [REMEMBER] : [])]);
   for (const trigger of definition.triggers ?? []) {
     const where = `trigger ${trigger.key}`;
     if (!KEY.test(trigger.key)) problems.push(`${where}: key must be lowercase letters, digits and dashes`);
@@ -281,7 +267,7 @@ function triggerProblems(definition: AgentDefinition): string[] {
       covered.add(channel);
     }
     if (!trigger.tools.length) problems.push(`${where}: tools is empty`);
-    if (names) for (const tool of trigger.tools) if (!names.has(tool)) problems.push(`${where}: tool ${tool} is not one of the agent's tools`);
+    if (names) for (const tool of trigger.tools) if (!names.has(tool) && !MCP_TOOL.test(tool)) problems.push(`${where}: tool ${tool} is not one of the agent's tools`);
   }
   return problems;
 }
@@ -300,6 +286,7 @@ export interface Agent extends Readonly<Omit<AgentDefinition, "access">> {
   };
 }
 
+const MCP_TOOL = /^[A-Za-z0-9][A-Za-z0-9-]{0,31}_./;
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const CHANNEL_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 const PLATFORM = /^[a-z][a-z0-9-]{0,19}$/;
@@ -342,7 +329,11 @@ export function defineAgent(given: AgentDefinition): Agent {
     if (names.has(tool.name)) problems.push(`tool ${tool.name} is listed twice`);
     names.add(tool.name);
   }
-  problems.push(...scheduleProblems(definition), ...triggerProblems(definition), ...mcpProblems(definition.mcp));
+  if (definition.memory?.enabled) {
+    if (names.has(REMEMBER)) problems.push(`tool ${REMEMBER} is built in when memory is on; rename yours`);
+    if (definition.schedules?.tools.includes(REMEMBER)) problems.push(`schedules.tools: scheduled runs cannot use ${REMEMBER}`);
+  }
+  problems.push(...scheduleProblems(definition), ...triggerProblems(definition));
   if (problems.length) throw new Error(`defineAgent(${definition.name}): ${problems.join("; ")}`);
   return Object.freeze({
     ...definition,

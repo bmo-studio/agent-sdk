@@ -47,13 +47,13 @@ function Row(props: { name: string; href: string; when: string; type: string; it
 }
 
 /** Message triggers and schedules in one table. */
-export function Triggers({ api }: Props) {
+export function Triggers({ api, info }: Props) {
   const triggers = useLoad(api.triggers, "triggers");
   const schedules = useLoad(api.list, "schedules");
   const error = triggers.error ?? schedules.error;
   const count = triggers.data && schedules.data && triggers.data.length + schedules.data.length;
   return (
-    <Page title="Triggers" hint="What makes the agent run: a chat message or a set time. Each trigger has its own instructions and tools.">
+    <Page title="Triggers" hint={`What makes the agent run: a chat message or a set time. Each trigger has its own instructions and tools.${info.memory.enabled ? " Memory is shared." : ""}`}>
       {error && <Problem>{error}</Problem>}
       {triggers.data?.length === 0 && <p class="muted">This agent has no message trigger. It answers messages with its system prompt and all its tools.</p>}
       <Panel title="All triggers" count={count}>

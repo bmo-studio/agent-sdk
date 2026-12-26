@@ -84,6 +84,15 @@ describe("an agent on two platforms", () => {
     expect(pager.of("edit").map((call) => call.slice(1, 3))).toEqual([["42", "sent-1"], ["42", "sent-1"]]);
   });
 
+  it("links a memory to its message only where the platform has links", async () => {
+    const { h, send } = await setup({ agent: withPager({ memory: { enabled: true } }), replies: [callTool("remember", { text: "The app has 5 tabs" }), reply("ok"), callTool("remember", { text: "Reports go out on Mondays" }), reply("ok")] });
+    await send({});
+    await h.say("keep this", { as: h.staff });
+    const links = Object.fromEntries((await h.runtime.memory.list()).notes.map((note) => [note.text, note.link]));
+    expect(links["The app has 5 tabs"]).toBeNull();
+    expect(links["Reports go out on Mondays"]).toContain("https://discord.com/channels/");
+  });
+
   it("runs triggers and schedules in a channel of either platform", async () => {
     const agent = withPager({
       triggers: [{ key: "pager", name: "Pager", on: "message", channels: ["pager:42"], prompt: "Be brief.", tools: ["echo"] }],

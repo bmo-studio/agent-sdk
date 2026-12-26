@@ -70,6 +70,7 @@ export function prefixedChat(platform: string, chat: ChatApi): ChatApi {
       return thread && { id: platformId(platform, thread.id) };
     },
     history: (threadId, parentId, beforeId, limit) => chat.history(plain(threadId), plain(parentId), plain(beforeId), limit),
+    ...(chat.link ? { link: (workspace, channelId, messageId) => chat.link!(workspace, plain(channelId), messageId === undefined ? undefined : plain(messageId)) } : {}),
     typing: (channelId) => chat.typing(plain(channelId)),
     whisper: (click, text) => chat.whisper(plainClick(click), text),
   };
