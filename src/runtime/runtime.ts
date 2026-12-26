@@ -72,6 +72,9 @@ export interface Runtime {
 
 export const THREAD_HISTORY = 50;
 export const MAX_IMAGES = 4;
+/** On a platform without threads: how far back, and how many messages, a chat's context reaches. */
+export const CHAT_MEMORY_MS = 2 * 3600_000;
+export const CHAT_MEMORY_MESSAGES = 20;
 const CONTEXT_CHARS = 24_000;
 const MAX_TOKENS_PER_CALL = 16_000;
 const DEFAULT_CONFIRM_MINUTES = 15;
@@ -346,11 +349,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
 
   /** The agent loop: model, tools, model, until it answers or a limit stops it. */
   async function loop(run: RunInput): Promise<RunResult> {
-    const byName = new Map(run.tools.map((tool) => [tool.name, tool]));
-    const specs = run.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }));
+    // The admin chat brings its own Confirm button.
+    const canConfirm = run.emit !== undefined || chatOf(run.target).buttons !== false;
+    const usable = run.tools.filter((tool) => canConfirm || tool.approval !== "confirm");
+    const byName = new Map(usable.map((tool) => [tool.name, tool]));
+    const specs = usable.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }));
     const messages: ModelMessage[] = [{ role: "user", content: run.content }];
     const notes = await memory.rules(byName.has(REMEMBER));
-    const system = `${await prompt.current()}\n${RULES}${confirmRule(run.tools)}${notes ? `\n${notes}` : ""}${run.rules ? `\n${run.rules}` : ""}`;
+    const system = `${await prompt.current()}\n${RULES}${confirmRule(usable)}${notes ? `\n${notes}` : ""}${run.rules ? `\n${run.rules}` : ""}`;
     const { steps, maxTokens } = agent.policy.limits;
     let used = 0;
     let lastText = "";
@@ -439,6 +445,24 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     return (status, detail) => keep(store.finishTriggerRun(id, status, detail, now()));
   }
 
+  /** What was said to the agent and by it in a chat without threads, oldest first. */
+  async function recentExchange(message: ChatMessage): Promise<ContextMessage[]> {
+    let images = MAX_IMAGES - message.images.length;
+    const rows = await store.exchange(message.channelId, now() - CHAT_MEMORY_MS, CHAT_MEMORY_MESSAGES + 1);
+    return rows
+      // A quiet schedule run is a reply without text.
+      .filter((row) => row.data.message !== message.id && (row.kind === "message" || row.data.text))
+      .slice(0, CHAT_MEMORY_MESSAGES)
+      .map((row): ContextMessage => {
+        const { text, name, photos } = row.data as { text?: string; name?: string; photos?: string[] };
+        // The rows come newest first, so the newest photos are the ones kept.
+        const kept = (photos ?? []).slice(0, Math.max(images, 0));
+        images -= kept.length;
+        return { authorName: name ?? "Someone", fromBot: row.kind === "reply", text: text || "(photo)", images: kept };
+      })
+      .reverse();
+  }
+
   async function onMessage(message: ChatMessage): Promise<void> {
     const refused = refusal("message", message.homeChannelId, message.workspaceId, message.roles);
     if (refused) {
@@ -452,8 +476,9 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       await audit("refusal", message.author.id, message.channelId, { reason: "paused", triggerKey: trigger.key, message: message.id });
       return;
     }
-    await audit("message", message.author.id, message.channelId, { message: message.id, ...(trigger ? { triggerKey: trigger.key } : {}), text: message.text.slice(0, 2000), images: message.images.length });
-    if (!message.text && !message.images.length && !message.replyTo) return;
+    const threads = chatOf(message.channelId).threads !== false;
+    await audit("message", message.author.id, message.channelId, { message: message.id, ...(trigger ? { triggerKey: trigger.key } : {}), text: message.text.slice(0, 2000), images: message.images.length, ...(threads ? {} : { name: message.author.name, photos: message.images }) });
+    if (!message.text && (!message.images.length || !threads) && !message.replyTo) return;
     const finish = trigger ? await startTriggerRun(trigger.key) : async () => {};
     if (await overLimit(message.author.id)) {
       await finish("refused", "The asker's hourly limit is spent");
@@ -463,7 +488,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     }
 
     let target = message.channelId;
-    if (!message.inThread) {
+    if (threads && !message.inThread) {
       const thread = await chatOf(message.channelId).startThread(message.channelId, message.id, threadName(message.text)).catch(() => undefined);
       if (thread) target = thread.id;
     }
@@ -471,7 +496,9 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
 
     const history = message.inThread
       ? await chatOf(message.channelId).history(message.channelId, message.homeChannelId, message.id, THREAD_HISTORY).catch(() => [])
-      : [];
+      : threads
+        ? []
+        : await recentExchange(message);
     const question = questionText({
       asker: message.author,
       text: `${message.text || "(see the images or the replied-to message)"}${message.attachments.map((a) => `\n[file: ${a}]`).join("")}`,

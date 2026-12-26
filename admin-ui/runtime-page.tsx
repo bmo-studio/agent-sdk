@@ -63,7 +63,7 @@ export function RuntimePage({ runtime }: { runtime: Loaded<RuntimeView> }) {
             .map((c) => (
               <Problem key={c.name}>
                 The agent cannot connect to {titled(c.name)}
-                {c.failure ? `: ${c.failure}` : ""}. It will not retry until this is fixed and the agent is deployed again.
+                {c.failure ? `: ${c.failure}` : ""}. It does not retry by itself: someone has to fix this.
               </Problem>
             ))}
           {isLate(view) && <Problem>The clock has stopped. Schedules do not run, and a lost connection may not come back, until it ticks again.</Problem>}

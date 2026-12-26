@@ -6,6 +6,7 @@
     "agent",
     "chatbot",
     "discord",
+    "zalo",
     "cloudflare-workers",
     "durable-objects",
     "mcp",
@@ -37,6 +38,10 @@
     "./channels/discord": {
       "types": "./dist/channels/discord/index.d.ts",
       "import": "./dist/channels/discord/index.js"
+    },
+    "./channels/zalo": {
+      "types": "./dist/channels/zalo/index.d.ts",
+      "import": "./dist/channels/zalo/index.js"
     },
     "./models": {
       "types": "./dist/models/index.d.ts",

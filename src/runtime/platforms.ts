@@ -60,6 +60,8 @@ export function prefixedChat(platform: string, chat: ChatApi): ChatApi {
   });
   return {
     maxLength: chat.maxLength,
+    ...(chat.buttons === undefined ? {} : { buttons: chat.buttons }),
+    ...(chat.threads === undefined ? {} : { threads: chat.threads }),
     async send(channelId, text, options) {
       const sent = await chat.send(plain(channelId), text, options?.replyTo ? { ...options, replyTo: plain(options.replyTo) } : options);
       return { id: platformId(platform, sent.id) };
