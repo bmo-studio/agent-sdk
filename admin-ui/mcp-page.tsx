@@ -2,13 +2,12 @@ import { useState } from "preact/hooks";
 import { ApiError, type Api, type McpServerView, type McpView } from "./api.js";
 import { formatTime } from "./format.js";
 import { Before, entryOf, Review, ServerDialog, ToolInputs, withServer, type McpEdit } from "./mcp-edit.js";
-import { calledText, codeServerLink, OnOff, toolLink } from "./tools-page.js";
 import { Dialog, fontFor, Icon, messageOf, Page, Panel, Problem, useLoad } from "./ui.js";
 
 type Server = McpServerView;
 type ServerTool = Server["tools"][number];
 
-const linkOf = (server: Server) => (server.source === "code" ? codeServerLink(server.name) : `#/mcp/${encodeURIComponent(server.name)}`);
+const linkOf = (server: Server) => `#/mcp/${encodeURIComponent(server.name)}`;
 
 const STATUS = { connected: { text: "Connected", tone: "on" }, failed: { text: "Not connected", tone: "failed" }, off: { text: "Off", tone: "" } };
 const Connection = ({ server }: { server: Server }) => <span class={`badge ${STATUS[server.status].tone}`}>{STATUS[server.status].text}</span>;
@@ -30,7 +29,7 @@ export function McpPage({ api, notify }: Props) {
       section="Capabilities"
       hint="Tools from other services. A new server's tools stay off until you turn them on."
       actions={
-        view?.editable && (
+        view && (
           <>
             <button onClick={() => setOpen("json")}>Edit as JSON</button>
             <button class="primary" onClick={() => setOpen("form")}>
@@ -42,12 +41,8 @@ export function McpPage({ api, notify }: Props) {
       }
     >
       {mcp.error && <Problem>{mcp.error}</Problem>}
-      {view?.editable && !view.canStoreTokens && <span class="caution">{NO_KEY}</span>}
-      <Panel
-        title="Servers"
-        count={view?.servers.length}
-        hint={view && !view.editable && "Servers cannot be added here, because this agent's code does not list the hosts they may be on (mcp.hosts)."}
-      >
+      {view && !view.canStoreTokens && <span class="caution">{NO_KEY}</span>}
+      <Panel title="Servers" count={view?.servers.length}>
         {!view && !mcp.error && <p class="empty">Connecting to the servers…</p>}
         {view?.servers.length === 0 && <p class="empty">No servers yet.</p>}
         {Boolean(view?.servers.length) && (
@@ -57,7 +52,6 @@ export function McpPage({ api, notify }: Props) {
                 <th>Server</th>
                 <th>Connection</th>
                 <th>Tools on</th>
-                <th>Set up in</th>
               </tr>
             </thead>
             <tbody>
@@ -67,7 +61,7 @@ export function McpPage({ api, notify }: Props) {
                     <span class="named">
                       <a href={linkOf(s)}>{s.name}</a>
                     </span>
-                    <span class="hint code">{s.url ?? "A service of this agent"}</span>
+                    <span class="hint code">{s.url}</span>
                     {s.error && <Problem>{s.error}</Problem>}
                   </td>
                   <td data-label="Connection" class="fit">
@@ -76,10 +70,6 @@ export function McpPage({ api, notify }: Props) {
                   <td data-label="Tools on" class="fit">
                     {s.status === "connected" ? `${s.tools.filter((t) => t.state === "on").length} of ${s.tools.filter((t) => t.state !== "gone").length}` : "—"}
                     {s.tools.some((t) => t.state === "changed") && <span class="hint">Some need review</span>}
-                  </td>
-                  <td data-label="Set up in">
-                    {s.source === "admin" ? "This page" : "Agent code"}
-                    {s.source === "code" && <span class="hint">Turn its tools on or off here</span>}
                   </td>
                 </tr>
               ))}
@@ -104,44 +94,6 @@ export function McpPage({ api, notify }: Props) {
     </Page>
   );
 }
-
-const CodeTools = ({ server }: { server: Server }) => (
-  <Panel title="Tools" count={server.tools.length} hint="The agent's code decides which tools it has. Open one to turn it off, make it ask first or change its description.">
-    {server.tools.length === 0 ? (
-      <p class="empty">No tools loaded.</p>
-    ) : (
-      <table>
-        <thead>
-          <tr>
-            <th>Tool</th>
-            <th>Status</th>
-            <th>When called</th>
-          </tr>
-        </thead>
-        <tbody>
-          {server.tools.map((t) => (
-            <tr key={t.name}>
-              <td>
-                <span class="named">
-                  <a class="code" href={toolLink(t.name)}>
-                    {t.name}
-                  </a>
-                </span>
-                <span class={`hint clamp ${fontFor(t.description) ?? ""}`}>{t.description}</span>
-              </td>
-              <td data-label="Status" class="fit">
-                <OnOff on={t.state === "on"} />
-              </td>
-              <td data-label="When called" class="fit">
-                {calledText(t.approval)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    )}
-  </Panel>
-);
 
 interface Choice {
   on: boolean;
@@ -184,7 +136,7 @@ function AddedTools(props: { view: McpView; server: Server; onReview: (edit: Mcp
     });
   };
   return (
-    <Panel title="Tools" count={server.tools.length} hint="The server lists these. If it changes a tool, that tool turns off until you review it. Schedules cannot use them, and a trigger only if its code lists them.">
+    <Panel title="Tools" count={server.tools.length} hint="The server lists these. If it changes a tool, that tool turns off until you review it. Schedules and triggers get only those the code lists for them.">
       {server.tools.length === 0 ? (
         <p class="empty">{server.status === "connected" ? "The server has no tools." : "The tools show when the server is connected."}</p>
       ) : (
@@ -258,12 +210,11 @@ export function McpServerPage({ api, notify, id }: Props & { id: string }) {
 
   const parent = { title: "MCP servers", href: "#/mcp" };
   const view = latest ?? mcp.data;
-  const s = view?.servers.find((server) => (server.source === "code" ? `code:${server.name}` : server.name) === id);
-  const name = id.replace(/^code:/, "");
+  const s = view?.servers.find((server) => server.name === id);
   if (!view || !s) {
     return (
-      <Page title={name} parent={parent}>
-        {mcp.error ? <Problem>{mcp.error}</Problem> : !view ? <p class="muted">Connecting to the server…</p> : <Problem>The agent has no MCP server named {name}.</Problem>}
+      <Page title={id} parent={parent}>
+        {mcp.error ? <Problem>{mcp.error}</Problem> : !view ? <p class="muted">Connecting to the server…</p> : <Problem>The agent has no MCP server named {id}.</Problem>}
       </Page>
     );
   }
@@ -275,7 +226,7 @@ export function McpServerPage({ api, notify, id }: Props & { id: string }) {
     try {
       const checked = await api.checkMcp();
       setLatest(checked);
-      const now = checked.servers.find((server) => server.source === s.source && server.name === s.name);
+      const now = checked.servers.find((server) => server.name === s.name);
       if (now?.status === "connected") notify("Connected.");
     } catch (e) {
       setError(messageOf(e));
@@ -310,11 +261,9 @@ export function McpServerPage({ api, notify, id }: Props & { id: string }) {
       hint={
         <span class="badges">
           <Connection server={s} />
-          <span class="badge">{s.source === "code" ? "Agent code" : "Added here"}</span>
         </span>
       }
       actions={
-        s.source === "admin" && (
           <>
             {s.status !== "off" && (
               <button disabled={checking} onClick={() => void check()}>
@@ -339,15 +288,10 @@ export function McpServerPage({ api, notify, id }: Props & { id: string }) {
               Remove
             </button>
           </>
-        )
       }
     >
       {s.error && <Problem>{s.error}</Problem>}
       {error && <Problem>{error}</Problem>}
-      {s.source === "code" ? (
-        <CodeTools server={s} />
-      ) : (
-        <>
           <Panel title="Connection" actions={<button onClick={() => setEditing(true)}>Edit</button>}>
             <dl class="facts">
               <div>
@@ -384,8 +328,6 @@ export function McpServerPage({ api, notify, id }: Props & { id: string }) {
               setReview({ title: "Review the changes", edit, done: "Saved. The agent uses it from the next question." });
             }}
           />
-        </>
-      )}
       {review && (
         <Dialog title={review.title} onClose={() => setReview(undefined)}>
           {review.note && <p>{review.note}</p>}
