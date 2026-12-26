@@ -3,11 +3,12 @@ import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets,
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus, type TriggerRunStatus } from "../store-sql/index.js";
 import { ADMIN_CHAT, createChatService, type ChatEvent, type ChatService } from "./chat-service.js";
 import type { ChatApi } from "./chat.js";
-import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
+import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, REMEMBER, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
 import { createHostService, type Host, type HostService } from "./host.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
 import { createMcpService, type McpService } from "./mcp-service.js";
 import { createModelService, type ModelService } from "./model-service.js";
+import { createMemoryService, type MemoryService } from "./memory.js";
 import { createPromptService, type PromptService } from "./prompt-service.js";
 import { createScheduleService, type ScheduleService } from "./schedule-service.js";
 import { SCHEDULE_TOOL_NAMES, scheduleTools } from "./schedules.js";
@@ -51,6 +52,8 @@ export interface Runtime {
   readonly prompt: PromptService;
   /** Message triggers: their state, runs and prompts. */
   readonly triggers: TriggerService;
+  /** The agent's memory. */
+  readonly memory: MemoryService;
   /** The tools in code and the settings saved for them. */
   readonly toolSettings: ToolService;
   /** The MCP servers in code and those added through the admin API. */
@@ -164,6 +167,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     bytes: agent.policy.limits.resultBytes ?? DEFAULT_RESULT_LIMITS.bytes,
   };
   const schedulesOn = agent.schedules?.enabled === true;
+  const memoryOn = agent.memory?.enabled === true;
   let loaded: Promise<ToolCatalog> | undefined;
 
   const now = () => deps.clock.now();
@@ -175,6 +179,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const errors: ToolCatalog["errors"] = [];
     const names = new Set<string>();
     const add = (tool: Tool, toolkit: string | null, mcpServer: string | null) => {
+      if (memoryOn && tool.name === REMEMBER) return log(`tool ${REMEMBER} is built in; the agent's own is left out`);
       if (names.has(tool.name)) return log(`tool ${tool.name} is defined twice; the first is kept`);
       names.add(tool.name);
       tools.push({ tool, toolkit, mcpServer });
@@ -202,7 +207,10 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     store,
     clock: deps.clock,
     catalog: () => (loaded ??= loadTools()),
-    builtIn: (usable) => (schedulesOn && agent.schedules!.chat !== false ? scheduleTools(store, agent.schedules!.tools.filter((name) => usable.has(name))) : []),
+    builtIn: (usable) => [
+      ...(schedulesOn && agent.schedules!.chat !== false ? scheduleTools(store, agent.schedules!.tools.filter((name) => usable.has(name))) : []),
+      ...(memoryOn ? [memory.tool({ messages: [], link: undefined })] : []),
+    ],
     prompt: () => prompt.current(),
     audit,
   });
@@ -324,7 +332,8 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const byName = new Map(run.tools.map((tool) => [tool.name, tool]));
     const specs = run.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }));
     const messages: ModelMessage[] = [{ role: "user", content: run.content }];
-    const system = `${await prompt.current()}\n${RULES}${confirmRule(run.tools)}${run.rules ? `\n${run.rules}` : ""}`;
+    const notes = await memory.rules(byName.has(REMEMBER));
+    const system = `${await prompt.current()}\n${RULES}${confirmRule(run.tools)}${notes ? `\n${notes}` : ""}${run.rules ? `\n${run.rules}` : ""}`;
     const { steps, maxTokens } = agent.policy.limits;
     let used = 0;
     let lastText = "";
@@ -456,8 +465,17 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const content: UserPart[] = [...images.map((url) => ({ type: "image" as const, url })), { type: "text", text: question }];
 
     try {
+      // Bound to this run alone, so that a note keeps where it came from.
+      const remember = memory.tool({
+        messages: [
+          ...history,
+          ...(message.replyTo && !history.some((m) => m.text === message.replyTo!.text) ? [message.replyTo] : []),
+          { authorName: message.author.name, fromBot: false, text: message.text, images: [] },
+        ],
+        link: deps.chat.link?.(agent.access.workspace, target, replyTo),
+      });
       const model = await models.current();
-      const all = await tools();
+      const all = (await tools()).map((tool) => (memoryOn && tool.name === REMEMBER ? { ...tool, run: remember.run } : tool));
       const missing = trigger?.tools.filter((name) => !all.some((tool) => tool.name === name)) ?? [];
       if (missing.length) log(`trigger ${trigger!.key}: no tool named ${missing.join(", ")}`);
       const result = await loop({
@@ -640,6 +658,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     audit,
   });
   const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools: codeTools, audit });
+  const memory = createMemoryService({ agent, store, clock: deps.clock, audit });
   const triggers = createTriggerService({ agent, store, clock: deps.clock, tools, audit });
 
   const chat = createChatService({
@@ -651,14 +670,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     overLimit,
     model: () => models.current(),
     question: (asker, text, history) => questionText({ asker, text, history }),
-    // A schedule posts in the channel it was made in, and this chat is not one.
+    // A schedule posts in the channel it was made in, and this chat is not one. Its admins write notes on the Agent page.
     answer: async ({ asker, text, model, emit, signal }) => {
       const { answer } = await loop({
         asker,
         channelId: ADMIN_CHAT,
         target: ADMIN_CHAT,
         content: [{ type: "text", text }],
-        tools: (await tools()).filter((tool) => !SCHEDULE_TOOL_NAMES.has(tool.name)),
+        tools: (await tools()).filter((tool) => !SCHEDULE_TOOL_NAMES.has(tool.name) && !(memoryOn && tool.name === REMEMBER)),
         model,
         scheduled: false,
         rules: "This question comes from an admin in the agent's admin page, not from a channel. The page shows Markdown, tables included.",
@@ -677,6 +696,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     schedules,
     prompt,
     triggers,
+    memory,
     toolSettings,
     mcp,
     model: models,
