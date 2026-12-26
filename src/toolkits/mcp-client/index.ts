@@ -1,6 +1,5 @@
-import type { ParseResult, Tool, Toolkit } from "../../runtime/define.js";
+import type { ParseResult } from "../../runtime/define.js";
 import type { JsonSchema } from "../../models/types.js";
-import type { Services } from "../../ports.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
 
@@ -159,44 +158,6 @@ export abstract class McpSession {
   }
 }
 
-/** An MCP client that reaches its server only through the Services port. */
-export class McpClient extends McpSession {
-  constructor(
-    private readonly services: Services,
-    private readonly service: string,
-    private readonly path = "/mcp",
-  ) {
-    super();
-  }
-
-  protected send(
-    _method: string,
-    headers: Record<string, string>,
-    body: string,
-  ): Promise<Response> {
-    return this.services.fetch(
-      this.service,
-      new Request(`http://${this.service}${this.path}`, {
-        method: "POST",
-        headers,
-        body,
-      }),
-    );
-  }
-}
-
-export interface McpToolsOptions {
-  /** The Services name of the MCP server, such as a container binding. */
-  service: string;
-  /** The MCP tools the model may use. Every other tool the server lists is hidden. */
-  allow: string[];
-  /** Allowed tools that only read and run without Confirm. Every other allowed tool needs the asker's Confirm; server hints are not trusted. */
-  read?: string[];
-  path?: string;
-  /** Prepended to each tool name, as `${prefix}_${name}`. */
-  prefix?: string;
-}
-
 export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export function objectCheck(input: unknown): ParseResult {
@@ -209,45 +170,4 @@ export function objectSchema(info: McpToolInfo): JsonSchema {
   return info.inputSchema && info.inputSchema.type === "object"
     ? info.inputSchema
     : { type: "object", properties: {} };
-}
-
-/** Exposes an allowlist of an MCP server's tools, with their own schemas. The server validates inputs. */
-export function mcpTools(options: McpToolsOptions): Toolkit {
-  const allow = new Set(options.allow);
-  const read = new Set(options.read ?? []);
-  for (const name of read)
-    if (!allow.has(name))
-      throw new Error(`mcpTools: ${name} is in read but not in allow`);
-  return {
-    kind: "toolkit",
-    name: `mcp:${options.service}`,
-    mcpService: options.service,
-    async load(deps) {
-      const client = new McpClient(
-        deps.services,
-        options.service,
-        options.path,
-      );
-      const listed = await client.listTools();
-      const tools: Tool[] = [];
-      for (const info of listed) {
-        if (!allow.has(info.name)) continue;
-        const name = options.prefix
-          ? `${options.prefix}_${info.name}`
-          : info.name;
-        if (!TOOL_NAME.test(name)) continue;
-        tools.push({
-          kind: "tool",
-          name,
-          description: (info.description ?? info.name).slice(0, 1024),
-          inputSchema: objectSchema(info),
-          approval: read.has(info.name) ? "auto" : "confirm",
-          parse: objectCheck,
-          run: (_ctx, input) => client.callTool(info.name, input),
-          preview: (input) => `${info.name} ${JSON.stringify(input)}`,
-        });
-      }
-      return tools;
-    },
-  };
 }

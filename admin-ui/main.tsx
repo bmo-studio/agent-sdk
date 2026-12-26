@@ -266,6 +266,7 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
   const schedule = useLoad(() => api.get(id), id);
   const runs = useLoad(() => api.runs(id), id);
   const tools = useLoad(api.tools, "tools");
+  const usable = info.schedules.tools.map((tool) => tool.name);
   const [open, setOpen] = useState<"edit" | "prompt" | "code prompt" | "run" | "delete">();
   const [busy, setBusy] = useState(false);
   const [pollUntil, setPollUntil] = useState(0);
@@ -351,7 +352,7 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
           </Fact>
           <Fact label="Tools">
             {s.tools.map((name) => {
-              const missing = missingFor(s.source, name, tools.data);
+              const missing = missingFor(s.source, name, tools.data, usable);
               return (
                 <span key={name} class="named">
                   <span class="code">{name}</span>
@@ -359,7 +360,7 @@ function Detail({ api, info, notify, id }: PageProps & { id: string }) {
                 </span>
               );
             })}
-            {tools.data && s.tools.every((name) => missingFor(s.source, name, tools.data)) && (
+            {tools.data && s.tools.every((name) => missingFor(s.source, name, tools.data, usable)) && (
               <span class="hint">It has no tool it can use, so its runs are refused.</span>
             )}
           </Fact>
@@ -557,6 +558,10 @@ function Admin({ token, onSignOut, onExpired }: { token: string; onSignOut: () =
   useEffect(() => () => session.stop(), [session]);
   const info = useLoad(api.info, "info");
   const { section, id } = useRoute();
+  // Turning a tool on or off changes what a schedule can use.
+  useEffect(() => {
+    if (section === "schedules") void info.reload();
+  }, [section]);
   const triggers = useLoad(api.triggers, "triggers");
   const runtime = useLoad(api.runtime, "runtime");
   const [menu, setMenu] = useState(false);

@@ -8,12 +8,14 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export interface RemoteMcpOptions {
   outbound: Outbound;
-  /** The approved host; every request must be to it. */
+  /** Every request must be to it. */
   host: string;
   url: string;
   headers: Record<string, string>;
   /** Values that must not come back out: replaced wherever the server repeats them. */
   secrets: string[];
+  /** For the calls that set the session up. */
+  timeoutMs?: number;
 }
 
 async function readText(response: Response): Promise<string> {
@@ -34,7 +36,7 @@ async function readText(response: Response): Promise<string> {
   }
 }
 
-/** An MCP client for a public HTTPS server, over the Outbound port. */
+/** An MCP client for a public HTTPS server over the Outbound port, or a private one over the Services port. */
 export class RemoteMcpClient extends McpSession {
   constructor(private readonly options: RemoteMcpOptions) {
     super();
@@ -49,7 +51,7 @@ export class RemoteMcpClient extends McpSession {
 
   protected async send(method: string, headers: Record<string, string>, body: string): Promise<Response> {
     const { outbound, host, url } = this.options;
-    const timeout = method === "tools/call" ? CALL_TIMEOUT_MS : TIMEOUT_MS;
+    const timeout = method === "tools/call" ? CALL_TIMEOUT_MS : (this.options.timeoutMs ?? TIMEOUT_MS);
     try {
       const request = new Request(url, { method: "POST", headers: { ...this.options.headers, ...headers }, body, signal: AbortSignal.timeout(timeout) });
       const response = await outbound.fetch(host, request);

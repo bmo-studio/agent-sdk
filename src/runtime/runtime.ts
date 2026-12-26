@@ -178,19 +178,19 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     const tools: ToolCatalog["tools"] = [];
     const errors: ToolCatalog["errors"] = [];
     const names = new Set<string>();
-    const add = (tool: Tool, toolkit: string | null, mcpServer: string | null) => {
+    const add = (tool: Tool, toolkit: string | null) => {
       if (memoryOn && tool.name === REMEMBER) return log(`tool ${REMEMBER} is built in; the agent's own is left out`);
       if (names.has(tool.name)) return log(`tool ${tool.name} is defined twice; the first is kept`);
       names.add(tool.name);
-      tools.push({ tool, toolkit, mcpServer });
+      tools.push({ tool, toolkit });
     };
     for (const entry of agent.tools) {
       if (entry.kind === "tool") {
-        add(entry, null, null);
+        add(entry, null);
         continue;
       }
       try {
-        for (const tool of await entry.load({ services: deps.services, secrets: deps.secrets })) add(tool, entry.name, entry.mcpService ?? null);
+        for (const tool of await entry.load({ services: deps.services, secrets: deps.secrets })) add(tool, entry.name);
       } catch (error) {
         log(`toolkit ${entry.name} did not load: ${String(error)}`);
         await audit("error", null, null, { toolkit: entry.name, error: String(error) });
@@ -220,14 +220,14 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     store,
     clock: deps.clock,
     outbound: deps.outbound,
+    services: deps.services,
     encryptionKey: deps.encryptionKey,
-    codeTools: () => toolSettings.list(),
     codeNames: async () => (await toolSettings.resolve()).map((t) => t.code.name),
     audit,
     log,
   });
 
-  /** The tools in code that are on: all that a schedule can use. */
+  /** The tools in code that are on. */
   async function codeTools(): Promise<Tool[]> {
     return (await toolSettings.resolve()).filter((t) => t.enabled).map((t) => t.tool);
   }
@@ -593,12 +593,15 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       return finish("refused", "its channel is no longer one of the agent's channels");
     }
     const listed = new Set(schedule.tools.filter((name) => agent.schedules?.tools.includes(name) && !SCHEDULE_TOOL_NAMES.has(name)));
-    const known = (await toolSettings.resolve()).filter((t) => listed.has(t.code.name));
+    const inCode = (await toolSettings.resolve()).map(({ code, tool, enabled }) => ({ name: code.name, tool, enabled }));
+    const elsewhere = [...listed].some((name) => !inCode.some((t) => t.name === name));
+    const added = elsewhere ? (await mcp.tools()).map((tool) => ({ name: tool.name, tool, enabled: true })) : [];
+    const known = [...inCode, ...added].filter((t) => listed.has(t.name));
     // Nobody waits on a run that was not made in chat, so it gets no tool that needs Confirm.
     const runTools = known.filter((t) => t.enabled && (!operator || t.tool.approval === "auto")).map((t) => t.tool);
     if (!runTools.length) {
       const reasons = schedule.tools.map((name) => {
-        const found = known.find((t) => t.code.name === name);
+        const found = known.find((t) => t.name === name);
         return `${name} ${!found ? "is not available" : !found.enabled ? "is turned off" : "needs Confirm"}`;
       });
       await audit("refusal", asker.id, schedule.channelId, { reason: "tools", schedule: schedule.id });
@@ -657,7 +660,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
     encryptionKeys: [deps.encryptionKey, deps.fallbackEncryptionKey],
     audit,
   });
-  const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools: codeTools, audit });
+  const schedules = createScheduleService({ agent, store, queue: deps.queue, clock: deps.clock, tools, audit });
   const memory = createMemoryService({ agent, store, clock: deps.clock, audit });
   const triggers = createTriggerService({ agent, store, clock: deps.clock, tools, audit });
 

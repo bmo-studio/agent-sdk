@@ -170,7 +170,13 @@ function entryFrom(form: Form, old: McpServerJson | undefined): McpServerJson {
   return { ...rest, type: "http", url: form.url.trim(), ...(headers ? { headers } : {}) };
 }
 
-const hostOf = (url: string | null | undefined): string | undefined => (url && URL.canParse(url) ? new URL(url).host : undefined);
+/** Who gets a server's token: a private service is never the same as a public host of its name. */
+function hostOf(url: string | null | undefined): string | undefined {
+  if (!url || !URL.canParse(url)) return undefined;
+  const { protocol, host } = new URL(url);
+  return protocol === "service:" ? `service://${host}` : host;
+}
+const serviceUrl = (service: string) => `service://${service}/mcp`;
 const format = (config: Config) => JSON.stringify(config, null, 2);
 
 function parse(text: string): Config | string {
@@ -222,7 +228,7 @@ export function ServerDialog({ api, view: opened, start, server, onClose, onSave
   };
   /** When a token is already saved for the server's present host. */
   const savedAt = (of: string, token: string, url: string | undefined) => {
-    const saved = view.servers.find((s) => s.source === "admin" && s.name === of);
+    const saved = view.servers.find((s) => s.name === of);
     const row = saved?.secrets.find((s) => s.name === token);
     if (!row?.savedAt) return { hint: "" };
     if (hostOf(saved!.url) !== hostOf(url)) return { hint: "The server is on another host now, so enter the token again." };
@@ -325,8 +331,13 @@ export function ServerDialog({ api, view: opened, start, server, onClose, onSave
             </label>
             <label>
               URL
-              <input type="url" class="code" value={form.url} autocomplete="off" aria-invalid={Boolean(fields[own.url])} onInput={(e) => change({ url: e.currentTarget.value })} />
-              <span class="hint">An HTTPS address that speaks Streamable HTTP. The agent's code allows {view.hosts.join(", ")}.</span>
+              <input type="url" class="code" list="services" value={form.url} autocomplete="off" aria-invalid={Boolean(fields[own.url])} onInput={(e) => change({ url: e.currentTarget.value })} />
+              <span class="hint">A public HTTPS address that speaks Streamable HTTP{view.services.length > 0 && <>, or a private service of this agent: {view.services.map(serviceUrl).join(", ")}</>}. The server sees what the agent sends its tools, so add only ones you trust.</span>
+              <datalist id="services">
+                {view.services.map((service) => (
+                  <option key={service} value={serviceUrl(service)} />
+                ))}
+              </datalist>
               <FieldProblem of={own.url} />
             </label>
             <label>
