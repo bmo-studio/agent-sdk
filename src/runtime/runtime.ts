@@ -3,12 +3,13 @@ import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets,
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus, type TriggerRunStatus } from "../store-sql/index.js";
 import { ADMIN_CHAT, createChatService, type ChatEvent, type ChatService } from "./chat-service.js";
 import type { ChatApi } from "./chat.js";
-import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, REMEMBER, type Agent, type Asker, type Tool, type ToolContext } from "./define.js";
+import { DEFAULT_MAX_RUNS_PER_DAY, DEFAULT_SCHEDULE_TIMEZONE, REMEMBER, type Agent, type Asker, type PlatformAccess, type Tool, type ToolContext } from "./define.js";
 import { createHostService, type Host, type HostService } from "./host.js";
 import { jobKey, type ButtonClick, type ChatMessage, type ContextMessage, type Job } from "./jobs.js";
 import { createMcpService, type McpService } from "./mcp-service.js";
 import { createModelService, type ModelService } from "./model-service.js";
 import { createMemoryService, type MemoryService } from "./memory.js";
+import { platformOf, prefixedChat } from "./platforms.js";
 import { createPromptService, type PromptService } from "./prompt-service.js";
 import { createScheduleService, type ScheduleService } from "./schedule-service.js";
 import { SCHEDULE_TOOL_NAMES, scheduleTools } from "./schedules.js";
@@ -20,7 +21,10 @@ import { DEFAULT_RESULT_LIMITS, renderResult, type ResultLimits } from "./trunca
 export interface RuntimeDeps {
   /** A client to use as it is, or a model that people can change through the admin API. */
   model: ModelClient | SwitchableModel;
+  /** The first channel's API. */
   chat: ChatApi;
+  /** The APIs of the agent's further platforms, by the names in `access.platforms`. They take the platform's plain ids. */
+  chats?: Record<string, ChatApi>;
   store: SqlStore;
   queue: JobQueue;
   clock: Scheduler;
@@ -171,6 +175,10 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   let loaded: Promise<ToolCatalog> | undefined;
 
   const now = () => deps.clock.now();
+  const chats = Object.fromEntries(Object.entries(deps.chats ?? {}).map(([name, chat]) => [name, prefixedChat(name, chat)]));
+  /** The API of the platform a channel is on. */
+  const chatOf = (channelId: string): ChatApi => platformOf(chats, channelId)?.value ?? deps.chat;
+  const accessOf = (channelId: string): PlatformAccess => platformOf(agent.access.platforms, channelId)?.value ?? agent.access;
   const audit = (kind: AuditKind, actorId: string | null, channelId: string | null, data: Record<string, unknown>) =>
     store.audit(now(), kind, actorId, channelId, data);
 
@@ -253,15 +261,23 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
 
   async function say(channelId: string, text: string, replyTo?: string): Promise<void> {
     const safe = defuseMentions(text);
-    for (const [index, part] of chunks(safe, deps.chat.maxLength).entries()) {
-      await deps.chat.send(channelId, part, index === 0 && replyTo ? { replyTo } : {});
+    const chat = chatOf(channelId);
+    for (const [index, part] of chunks(safe, chat.maxLength).entries()) {
+      await chat.send(channelId, part, index === 0 && replyTo ? { replyTo } : {});
     }
   }
 
-  function allowed(workspaceId: string | undefined, channelId: string | undefined, roles: string[]): string | undefined {
-    if (workspaceId !== agent.access.workspace) return "workspace";
-    if (channelId !== undefined && !agent.access.channels.includes(channelId)) return "channel";
-    const required = agent.access.roles;
+  function linkTo(channelId: string, messageId?: string): string | undefined {
+    const { workspace } = accessOf(channelId);
+    return workspace === undefined ? undefined : chatOf(channelId).link?.(workspace, channelId, messageId);
+  }
+
+  /** Why someone may not use the agent there. A click is not held to the listed channels: its thread's parent is not known. */
+  function refusal(kind: "message" | "click", channelId: string, workspaceId: string | undefined, roles: string[]): string | undefined {
+    const access = accessOf(channelId);
+    if (workspaceId !== access.workspace) return "workspace";
+    if (kind === "message" && !agent.access.channels.includes(channelId)) return "channel";
+    const required = access.roles ?? [];
     if (required.length && !roles.some((role) => required.includes(role))) return "role";
     return undefined;
   }
@@ -285,9 +301,10 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       expiresAt,
     });
     if (!run.emit) {
-      const message = await deps.chat.send(
+      const chat = chatOf(run.target);
+      const message = await chat.send(
         run.target,
-        defuseMentions(`**${run.asker.name}**, confirm within ${minutes} minutes:\n${preview}`).slice(0, deps.chat.maxLength),
+        defuseMentions(`**${run.asker.name}**, confirm within ${minutes} minutes:\n${preview}`).slice(0, chat.maxLength),
         {
           buttons: [
             { id: confirmButtonId("confirm", id), label: "Confirm", style: "danger" },
@@ -349,7 +366,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       const remaining = maxTokens - used;
       if (remaining <= 0) return end(note("(I stopped: this question reached its token limit.)"), "token limit");
       signal?.throwIfAborted();
-      if (!emit) void deps.chat.typing(run.target).catch(() => {});
+      if (!emit) void chatOf(run.target).typing(run.target).catch(() => {});
       let streamed = false;
       const live = emit && {
         onText: (text: string) => {
@@ -423,7 +440,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
   }
 
   async function onMessage(message: ChatMessage): Promise<void> {
-    const refused = allowed(message.workspaceId, message.homeChannelId, message.roles);
+    const refused = refusal("message", message.homeChannelId, message.workspaceId, message.roles);
     if (refused) {
       log(`refused ${message.author.id} in ${message.channelId}: ${refused}`);
       await audit("refusal", message.author.id, message.channelId, { reason: refused, message: message.id });
@@ -447,13 +464,13 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
 
     let target = message.channelId;
     if (!message.inThread) {
-      const thread = await deps.chat.startThread(message.channelId, message.id, threadName(message.text)).catch(() => undefined);
+      const thread = await chatOf(message.channelId).startThread(message.channelId, message.id, threadName(message.text)).catch(() => undefined);
       if (thread) target = thread.id;
     }
     const replyTo = target === message.channelId ? message.id : undefined;
 
     const history = message.inThread
-      ? await deps.chat.history(message.channelId, message.homeChannelId, message.id, THREAD_HISTORY).catch(() => [])
+      ? await chatOf(message.channelId).history(message.channelId, message.homeChannelId, message.id, THREAD_HISTORY).catch(() => [])
       : [];
     const question = questionText({
       asker: message.author,
@@ -472,7 +489,7 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
           ...(message.replyTo && !history.some((m) => m.text === message.replyTo!.text) ? [message.replyTo] : []),
           { authorName: message.author.name, fromBot: false, text: message.text, images: [] },
         ],
-        link: deps.chat.link?.(agent.access.workspace, target, replyTo),
+        link: linkTo(target, replyTo),
       });
       const model = await models.current();
       const all = (await tools()).map((tool) => (memoryOn && tool.name === REMEMBER ? { ...tool, run: remember.run } : tool));
@@ -503,31 +520,32 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
 
   async function finishConfirmation(confirmation: Confirmation, text: string): Promise<void> {
     if (!confirmation.messageId) return;
-    await deps.chat
-      .edit(confirmation.channelId, confirmation.messageId, defuseMentions(`${confirmation.preview}\n${text}`).slice(0, deps.chat.maxLength), { buttons: [] })
+    const chat = chatOf(confirmation.channelId);
+    await chat
+      .edit(confirmation.channelId, confirmation.messageId, defuseMentions(`${confirmation.preview}\n${text}`).slice(0, chat.maxLength), { buttons: [] })
       .catch((error: unknown) => log(`edit failed: ${String(error)}`));
   }
 
   async function onClick(click: ButtonClick): Promise<void> {
     const [prefix, action, id] = click.customId.split(":");
     if (prefix !== BUTTON_PREFIX || !id || (action !== "confirm" && action !== "cancel")) return;
-    const refused = allowed(click.workspaceId, undefined, click.roles);
+    const refused = refusal("click", click.channelId, click.workspaceId, click.roles);
     const confirmation = refused ? undefined : await store.getConfirmation(id);
     if (refused || !confirmation) {
       await audit("refusal", click.user.id, click.channelId, { reason: refused ?? "unknown confirmation", confirmation: id });
-      return deps.chat.whisper(click, "You can't use this button.");
+      return chatOf(click.channelId).whisper(click, "You can't use this button.");
     }
     if (click.user.id !== confirmation.askerId) {
       await audit("refusal", click.user.id, click.channelId, { reason: "not the asker", confirmation: id });
-      return deps.chat.whisper(click, `Only ${confirmation.askerName} can answer this.`);
+      return chatOf(click.channelId).whisper(click, `Only ${confirmation.askerName} can answer this.`);
     }
-    if (confirmation.status !== "pending") return deps.chat.whisper(click, `This was already ${confirmation.status}.`);
+    if (confirmation.status !== "pending") return chatOf(click.channelId).whisper(click, `This was already ${confirmation.status}.`);
     if (now() >= confirmation.expiresAt) {
       if (await store.settleConfirmation(id, "pending", "expired", now())) {
         await audit("confirmation", click.user.id, click.channelId, { id, tool: confirmation.tool, status: "expired" });
         await finishConfirmation(confirmation, "Expired.");
       }
-      return deps.chat.whisper(click, "This expired; ask again.");
+      return chatOf(click.channelId).whisper(click, "This expired; ask again.");
     }
     if (action === "cancel") {
       if (await store.settleConfirmation(id, "pending", "cancelled", now())) {

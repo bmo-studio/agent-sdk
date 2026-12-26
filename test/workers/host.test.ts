@@ -3,12 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { echoAgent } from "../../examples/echo/agent.js";
 import { discordChannel } from "../../src/channels/discord/index.js";
 import { createWorker, hostConfig } from "../../src/hosts/cloudflare/index.js";
-import { cloudflareComponents, hostStatus } from "../../src/hosts/cloudflare/host.js";
+import { MAX_WEBHOOK_BYTES } from "../../src/hosts/cloudflare/body.js";
+import { cloudflareComponents, gatewayStatus } from "../../src/hosts/cloudflare/host.js";
 import type { RuntimeView } from "../../src/runtime/host.js";
+import { defineAgent } from "../../src/index.js";
 import { d1Store } from "../../src/hosts/cloudflare/adapters.js";
 import { AgentStore } from "../../src/store-sql/index.js";
 import type { Job } from "../../src/runtime/jobs.js";
 import { FakeDiscord, nextSnowflake } from "../../src/testing/kit/index.js";
+import { fakePager, pagerEvent } from "../support/fake-pager.js";
 import { model, worker } from "./worker.js";
 
 let discord: FakeDiscord;
@@ -77,7 +80,6 @@ describe("the Cloudflare host", () => {
       host: {
         kind: "cloudflare",
         label: "Cloudflare Workers",
-        channel: "discord",
         components: [
           { role: "connection", provider: "Durable Object", binding: "GATEWAY" },
           { role: "queue", provider: "Queues", binding: "JOBS" },
@@ -85,8 +87,7 @@ describe("the Cloudflare host", () => {
           { role: "clock", provider: "Cron trigger" },
         ],
       },
-      connection: "connecting",
-      failure: null,
+      channels: [{ name: "discord", connection: "connecting", failure: null }],
       lastTickAt: null,
       checkedAt: expect.any(String),
     });
@@ -110,11 +111,63 @@ describe("the Cloudflare host", () => {
     expect(JSON.stringify(components)).not.toContain("hidden");
 
     const state = { failure: null, connected: false, lastTickAt: null };
-    expect(hostStatus({ ...state, status: "ready", connected: true }).connection).toBe("connected");
-    expect(hostStatus({ ...state, status: "ready" }).connection).toBe("reconnecting");
-    expect(hostStatus({ ...state, status: "waiting" }).connection).toBe("reconnecting");
-    expect(hostStatus({ ...state, status: "idle" }).connection).toBe("connecting");
-    expect(hostStatus({ ...state, status: "failed", failure: "refused", lastTickAt: 5 })).toEqual({ connection: "failed", failure: "refused", lastTickAt: 5 });
+    expect(gatewayStatus({ ...state, status: "ready", connected: true }).connection).toBe("connected");
+    expect(gatewayStatus({ ...state, status: "ready" }).connection).toBe("reconnecting");
+    expect(gatewayStatus({ ...state, status: "waiting" }).connection).toBe("reconnecting");
+    expect(gatewayStatus({ ...state, status: "idle" }).connection).toBe("connecting");
+    expect(gatewayStatus({ ...state, status: "failed", failure: "refused", lastTickAt: 5 })).toEqual({ connection: "failed", failure: "refused" });
+  });
+
+  describe("with a webhook channel next to Discord", () => {
+    const discordOnly = discordChannel({ api: "https://discord.test/api/v10" });
+    const agent = defineAgent({ ...echoAgent, access: { ...echoAgent.access, platforms: { pager: { channels: ["42"] } } } });
+    const two = (status?: () => Promise<{ connection: "connected" }>) =>
+      createWorker(agent, { channel: [discordOnly, fakePager({ ...(status ? { status } : {}) }).channel], model: () => model, log: () => {} });
+    const sent: Job[] = [];
+    const vars = { ...env, PAGER_SECRET: "pager-secret", JOBS: { send: async (job: Job) => void sent.push(job) } };
+    const post = (request: Request, bindings: object = vars) => two().fetch(request, bindings, createExecutionContext());
+
+    beforeEach(() => void (sent.length = 0));
+
+    it("queues its events with the platform's name on the ids", async () => {
+      expect((await post(pagerEvent({ id: "m1", chat: "42", from: "7", text: "ping" }))).status).toBe(200);
+      expect(sent).toEqual([{ kind: "message", message: expect.objectContaining({ id: "pager:m1", channelId: "pager:42", homeChannelId: "pager:42", author: { id: "pager:7", name: "7" } }) }]);
+    });
+
+    it("refuses forged, oversized and misaddressed requests, and queues nothing", async () => {
+      const event = { id: "m1", chat: "42", from: "7", text: "ping" };
+      expect((await post(pagerEvent(event, "wrong"))).status).toBe(403);
+      expect((await post(pagerEvent({ ...event, text: "x".repeat(MAX_WEBHOOK_BYTES) }))).status).toBe(413);
+      expect((await post(new Request("https://agent/channels/pager"))).status).toBe(405);
+      for (const path of ["/channels/discord", "/channels/other", "/channels/pager/more", "/channels/"]) {
+        expect((await post(new Request(`https://agent${path}`, { method: "POST" }), {})).status).toBe(404);
+      }
+      expect(sent).toEqual([]);
+    });
+
+    it("answers 500 without details when the event could not be queued", async () => {
+      const broken = { ...vars, JOBS: { send: async () => Promise.reject(new Error("queue down")) } };
+      const response = await post(pagerEvent({ id: "m1", chat: "42", from: "7", text: "ping" }), broken);
+      expect(response.status).toBe(500);
+      expect(await response.text()).not.toContain("queue down");
+    });
+
+    it("shows each channel's connection", async () => {
+      const view = async (status?: () => Promise<{ connection: "connected" }>) => {
+        const request = new Request("https://agent/api/v1/runtime", { headers: { authorization: `Bearer ${env.AGENT_ADMIN_TOKEN}` } });
+        return (await two(status).fetch(request, vars, createExecutionContext())).json<RuntimeView>();
+      };
+      expect((await view()).channels.map((c) => [c.name, c.connection])).toEqual([["discord", "connecting"], ["pager", "unknown"]]);
+      expect((await view(async () => ({ connection: "connected" }))).channels[1]).toEqual({ name: "pager", connection: "connected", failure: null });
+    });
+
+    it("needs exactly one socket channel, and access for every other one", () => {
+      const pager = fakePager().channel;
+      expect(() => createWorker(echoAgent, { channel: [discordOnly, pager] })).toThrow("access.platforms has no entry for the channel pager");
+      expect(() => createWorker(agent, { channel: discordOnly })).toThrow("access.platforms.pager has no channel");
+      expect(() => createWorker(echoAgent, { channel: pager })).toThrow("exactly one channel must be a socket channel");
+      expect(() => createWorker(echoAgent, { channel: [] })).toThrow("no channel");
+    });
   });
 
   it("answers health checks and nothing else", async () => {
@@ -285,7 +338,7 @@ describe("the Cloudflare host", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     const state = await (await stub.fetch("https://gateway/status")).json<{ status: string; connected: boolean }>();
     expect(state).toEqual({ status: "ready", failure: null, connected: true, lastTickAt: expect.any(Number) });
-    expect(await runtimeView()).toMatchObject({ connection: "connected", failure: null, lastTickAt: expect.any(String) });
+    expect(await runtimeView()).toMatchObject({ channels: [{ name: "discord", connection: "connected", failure: null }], lastTickAt: expect.any(String) });
     const saved = await runInDurableObject(stub, async (_instance, durable) => durable.storage.get<{ sessionId: string; botId: string }>("gateway"));
     expect(saved).toMatchObject({ sessionId: "s1", botId: discord.bot.id });
 

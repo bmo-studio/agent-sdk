@@ -9,7 +9,7 @@ through a small interface, and the package ships one implementation of each:
 
 | Kind | Interface | Implemented | Import |
 | --- | --- | --- | --- |
-| Channel | `Channel` (inbound session + `ChatApi`) | Discord, over the gateway WebSocket | `@bmo-studio/agent-sdk/channels/discord` |
+| Channel | `Channel` (inbound session or webhook + `ChatApi`) | Discord, over the gateway WebSocket | `@bmo-studio/agent-sdk/channels/discord` |
 | Model | `ModelClient` | Claude, OpenAI | `@bmo-studio/agent-sdk/models/claude`, `@bmo-studio/agent-sdk/models/openai` |
 | Host (runtime) | the nine ports in `ports.ts` | Cloudflare Workers | `@bmo-studio/agent-sdk/hosts/cloudflare` |
 
@@ -98,7 +98,7 @@ The tools of MCP servers are not listed in code: admins add the servers in the a
 
 ## Host it
 
-A host wires an agent to one channel and one model. With the implemented ones (Discord, Claude or
+A host wires an agent to its channels (see [Several platforms](#several-platforms)) and one model. With the implemented ones (Discord, Claude or
 OpenAI, Cloudflare Workers):
 
 ```ts
@@ -165,7 +165,7 @@ get only `bindings.secrets`. The model's API key is not one of them: enter it on
 
 ### Cloudflare Workers host
 
-- **Gateway Durable Object** holds the channel's session. It opens the outbound WebSocket (`fetch`
+- **Gateway Durable Object** holds the socket channel's session. It opens the outbound WebSocket (`fetch`
   with `Upgrade: websocket`, then `accept()`), keeps resume state in its storage, and drives heartbeat,
   hello timeout and reconnect backoff from one alarm. It enqueues jobs and never runs the agent loop.
   An outbound socket cannot hibernate, so this object stays awake.
@@ -178,11 +178,37 @@ get only `bindings.secrets`. The model's API key is not one of them: enter it on
   `McpContainer`, with internet off except `allowedHosts` and no route other than the binding. The Worker must
   export `ContainerProxy` (re-exported from `hosts/cloudflare`): `allowedHosts` routes the container's outbound
   traffic through it, and without it every container start fails.
-- The Worker's own `fetch` answers `/health` and, once the `AGENT_ADMIN_TOKEN` secret holds a token of at least
+- **Webhook channels** receive their events at `POST /channels/<name>`, up to 256 KiB each. The channel checks that the
+  platform sent the event and enqueues a job; the answer comes from the queue consumer.
+- The Worker's own `fetch` also answers `/health` and, once the `AGENT_ADMIN_TOKEN` secret holds a token of at least
   32 characters, the management API under `/api/v1` (see Schedules). `createWorker(agent, { api: { tokenSecret,
   corsOrigins } })` renames the secret or lets a browser UI call it; `api: false` turns it off. `encryptionKeySecret`
   renames the `AGENT_ENCRYPTION_KEY` secret (see MCP servers). With the API comes
   the admin UI at `/admin` (see Admin UI); `api: { ui: false }` leaves it out.
+
+### Several platforms
+
+One agent can answer on several chat platforms, with the same prompt, tools, limits and admin UI. Pass the host a list
+of channels, and give the agent the ids of each one after the first under `access.platforms`, by the channel's name:
+
+```ts
+defineAgent({
+  // ...
+  access: {
+    workspace: "123456789012345678", // the first channel's ids, as they are
+    channels: ["234567890123456789"],
+    platforms: { pager: { channels: ["42"] } }, // also `workspace` and `roles`, if the platform has them
+  },
+});
+createWorker(agent, { channel: [discordChannel(), pagerChannel()] });
+```
+
+- Everywhere else, the ids of a further platform start with its name: `pager:42` in triggers, schedules, the admin UI, the
+  audit log and a tool's `ctx.channelId`. The first channel's ids never change, so an agent keeps its schedules and history
+  when a platform is added. Do not reorder the channels later: the saved ids would then belong to the wrong platform.
+- Each platform has its own allowlist, and a person's hourly limit counts separately on each.
+- On Cloudflare exactly one channel must be a socket channel, such as Discord; the others receive webhooks. Discord is the
+  only channel in the package so far.
 
 ### Discord channel
 
@@ -447,7 +473,7 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | Method and path | Does |
 | --- | --- |
 | `GET /agent` | the agent's name, channels, retention, whether it has a memory, schedule settings and the tools a schedule may use |
-| `GET /runtime` | where the agent runs: the host, its channel and components, whether it is connected, and when its clock last ticked |
+| `GET /runtime` | where the agent runs: the host, its components, whether each channel is connected, and when its clock last ticked |
 | `POST /chat` | answers `{ messages: [{ role, text }] }`, the conversation with the question last, as Server-Sent Events (see Chat); 429 over the hourly limit |
 | `POST /chat/confirmations/:id` | `{ action: "confirm" \| "cancel" }` for a tool call of the chat; returns how the tool ended, or 409 when it was already answered or expired |
 | `GET /prompt` | the system prompt in use, its version and the default from code |
@@ -634,16 +660,17 @@ the same rules and saves nothing. It tests the code's prompt unless `saved` is g
   thinking blocks are). If the provider streams, call `request.onText` with each piece of text, and stop on
   `request.signal`. Nothing else in the SDK depends on the provider.
 - **Channel:** implement `Channel`: `chat()` returns a `ChatApi` (send, edit with buttons, start a
-  thread, read history, typing, a private reply to a click), and `session()` turns the platform's
-  events into `message` and `click` jobs. A channel whose events come by webhook rather than a socket
-  (Slack's Events API, for example) would also need the host to route its HTTP requests, which hosts do
-  not do yet.
+  thread, read history, typing, a private reply to a click), and `session()` turns the events of a socket
+  into `message` and `click` jobs. A channel whose events come by webhook has `webhook()` instead: its `handle(request)`
+  gets every POST to `/channels/<name>`, so it must check the platform's secret or signature first. Use the
+  platform's own ids; the runtime adds and removes the prefix of a further platform.
 - **Host:** implement the nine ports and call `createRuntime(agent, deps)`; run `runtime.handle(job)`
   for each job and `runtime.tick()` on a schedule. A Node host would reuse `pgSource` and the
-  SQLite store used by the tests. Pass `host` (a `Host`: kind, label, channel, components and `status()`) to show where the
+  SQLite store used by the tests. Pass `host` (a `Host`: kind, label, channels with their `status()`, components and `lastTickAt()`) to show where the
   agent runs on the Runtime page. A process cannot tell that it is on a VPS, so take the `label` from its configuration.
   Component names and bindings are served to whoever holds the admin token: put no secret, address or account id in
-  them, and keep `status()` free of side effects. Without `host` the page says that the host does not report.
+  them, and keep `status()` and `lastTickAt()` free of side effects. For several platforms, check the channels with
+  `checkChannels` and pass the further ones' `ChatApi`s as `chats`. Without `host` the page says that the host does not report.
 
 ## Guardrails
 
@@ -687,7 +714,7 @@ expect(h.repliesAfter(question)[0]?.content).toBe("One.");
 ```
 
 The harness runs messages through the real channel session, router, job, runtime and store against a
-fake of the implemented channel (a Discord gateway and REST API), with a scripted model and a clock
+fake of the implemented channel (a Discord gateway and REST API), and `webhooks` adds further ones (`h.deliver`), with a scripted model and a clock
 the test moves (`h.tick(ms)` runs the cron). `runScenarios` runs named scenarios on fresh harnesses;
 `runEvals` is a skeleton for grading answers from a real model; [Evals](#evals) are its fuller form.
 `@bmo-studio/agent-sdk/testing/kit` is the same kit without the helpers that need Node, for use in a Worker.

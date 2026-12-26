@@ -71,7 +71,7 @@ function Source({ note }: { note: NoteView }) {
   return (
     <details class="source">
       <summary>
-        Saved by the agent from a Discord thread, {formatDay(note.savedAt)}
+        Saved by the agent from a chat, {formatDay(note.savedAt)}
         {edited}
         <Icon name="chevron" size={12} />
       </summary>
@@ -83,7 +83,7 @@ function Source({ note }: { note: NoteView }) {
         ))}
         {note.link?.startsWith("https://") && (
           <a href={note.link} target="_blank" rel="noreferrer">
-            Open the thread in Discord
+            Open the message
           </a>
         )}
       </div>
@@ -91,7 +91,7 @@ function Source({ note }: { note: NoteView }) {
   );
 }
 
-/** The agent's one memory: what it saved from Discord, and what people added. */
+/** The agent's one memory: what it saved from chats, and what people added. */
 export function MemoryPanel({ api, notify }: { api: Api; notify: (text: string) => void }) {
   const memory = useLoad(api.memory, "memory");
   const [open, setOpen] = useState<{ form?: true; note?: NoteView }>();
@@ -103,7 +103,7 @@ export function MemoryPanel({ api, notify }: { api: Api; notify: (text: string) 
       count={m?.notes.length}
       hint={
         <>
-          One memory for the whole agent. The agent decides what to save from Discord; you can edit or delete any note.
+          One memory for the whole agent. The agent decides what to save from its chats; you can edit or delete any note.
           {m && ` ${m.used.toLocaleString()} of ${m.maxTotal.toLocaleString()} characters used.`}
         </>
       }

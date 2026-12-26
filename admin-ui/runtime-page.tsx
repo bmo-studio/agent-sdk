@@ -50,19 +50,31 @@ export function RuntimePage({ runtime }: { runtime: Loaded<RuntimeView> }) {
 
   const view = runtime.data;
   const host = view?.host;
-  const connection = view && CONNECTIONS[view.connection];
+  const channels = view?.channels ?? [];
   return (
-    <Page title="Runtime" hint="Where this agent runs and whether it is connected. To change it, change the deployment.">
+    <Page title="Runtime" hint="Where this agent runs and whether its chat platforms are connected. To change it, change the deployment.">
       {runtime.error && <Problem>{runtime.error}</Problem>}
       {!view && !runtime.error && <p class="muted">Loading the runtime…</p>}
       {view && !host && <p class="muted">This agent's host does not report where it runs.</p>}
-      {view && host && connection && (
+      {view && host && (
         <>
-          {view.connection === "failed" && <Problem>The agent cannot connect{view.failure ? `: ${view.failure}` : ""}. It will not retry until this is fixed and the agent is deployed again.</Problem>}
+          {channels
+            .filter((c) => c.connection === "failed")
+            .map((c) => (
+              <Problem key={c.name}>
+                The agent cannot connect to {titled(c.name)}
+                {c.failure ? `: ${c.failure}` : ""}. It will not retry until this is fixed and the agent is deployed again.
+              </Problem>
+            ))}
           {isLate(view) && <Problem>The clock has stopped. Schedules do not run, and a lost connection may not come back, until it ticks again.</Problem>}
-          <Panel title={host.label} hint={connection.hint} actions={<span class={`badge ${connection.badge}`}>{connection.text}</span>}>
+          <Panel title={host.label}>
             <dl class="facts">
-              <Fact label="Channel">{titled(host.channel)}</Fact>
+              {channels.map((c) => (
+                <Fact key={c.name} label={titled(c.name)}>
+                  <span class={`badge ${CONNECTIONS[c.connection].badge}`}>{CONNECTIONS[c.connection].text}</span>
+                  {CONNECTIONS[c.connection].hint && <span class="hint">{CONNECTIONS[c.connection].hint}</span>}
+                </Fact>
+              ))}
               <Fact label="Last clock tick">
                 <LastTick view={view} />
               </Fact>

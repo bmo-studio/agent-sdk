@@ -4,9 +4,11 @@ import { DiscordChat, DiscordRest } from "../channels/discord/rest.js";
 import { DiscordRouter } from "../channels/discord/router.js";
 import type { ModelClient, SwitchableModel } from "../models/types.js";
 import { noopTracer, secretsFrom, type Outbound, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
+import type { WebhookChannel } from "../runtime/channel.js";
 import type { Agent } from "../runtime/define.js";
 import type { Host } from "../runtime/host.js";
 import type { Job } from "../runtime/jobs.js";
+import { platformOf, prefixedJob } from "../runtime/platforms.js";
 import { createRuntime, type Runtime } from "../runtime/runtime.js";
 import { AgentStore, type AuditRow } from "../store-sql/index.js";
 import { FakeDiscord, FakeGatewayServer, nextSnowflake } from "./fake-discord.js";
@@ -25,6 +27,8 @@ export interface HarnessOptions {
   fallbackEncryptionKey?: string;
   tracer?: Tracer;
   host?: Host;
+  /** Further platforms next to the fake Discord, for the entries in the agent's `access.platforms`. */
+  webhooks?: WebhookChannel[];
   /** Start of the fake clock, in ms. */
   now?: number;
 }
@@ -60,6 +64,8 @@ export interface Harness {
   start(): Promise<void>;
   say(text: string, options: SayOptions): Promise<DiscordMessage>;
   click(messageId: string, label: string, as: FakeUser): Promise<void>;
+  /** Sends an event to one of `webhooks`, as its platform would, and runs the jobs it makes. */
+  deliver(channel: string, request: Request): Promise<Response>;
   tick(advanceMs?: number): Promise<void>;
   drain(): Promise<void>;
   /** The bot's messages after the given one, in all channels. */
@@ -90,7 +96,7 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
   const clock = { now: () => time, advance: (ms: number) => void (time += ms), set: (ms: number) => void (time = ms) };
   const { agent } = options;
   const discord = new FakeDiscord(agent.access.workspace);
-  for (const id of agent.access.channels) discord.addChannel(id);
+  for (const id of agent.access.channels) if (!platformOf(agent.access.platforms, id)) discord.addChannel(id);
   const log: string[] = [];
   const jobs: Job[] = [];
   const pending: Job[] = [];
@@ -109,9 +115,12 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
   });
   server.gateway = gateway;
   const router = new DiscordRouter(agent, rest, () => gateway.botId, (line) => log.push(`router: ${line}`));
+  const webhooks = options.webhooks ?? [];
+  const context = { agent, secrets: secretsFrom(options.secrets ?? {}), log: (line: string) => void log.push(`channel: ${line}`) };
   const runtime = createRuntime(agent, {
     model: options.model,
     chat: new DiscordChat(rest, async () => discord.bot.id),
+    chats: Object.fromEntries(webhooks.map((channel) => [channel.name, channel.chat(context)])),
     store: options.store,
     queue: { enqueue: async (job) => void pending.push(job) },
     clock,
@@ -187,6 +196,13 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
         data: { custom_id: customId, component_type: 2 },
       });
       await drain();
+    },
+    async deliver(name, request) {
+      const channel = webhooks.find((webhook) => webhook.name === name);
+      if (!channel) throw new Error(`no webhook channel ${name} in this harness`);
+      const response = await channel.webhook({ ...context, enqueue: async (job) => void pending.push(prefixedJob(name, job)) }).handle(request);
+      await drain();
+      return response;
     },
     async tick(advanceMs = 0) {
       clock.advance(advanceMs);
