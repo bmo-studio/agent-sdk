@@ -298,6 +298,134 @@ a {
 .stat .warn .icon {
   color: var(--warn);
 }
+.stat dd.hint {
+  margin-top: 2px;
+  font: inherit;
+  letter-spacing: normal;
+}
+main > .caution {
+  margin: 20px 0 0;
+}
+main > .caution:has(+ .stats) {
+  margin: 0 0 20px;
+}
+.caution.bad {
+  background: color-mix(in srgb, var(--bad) 11%, var(--surface));
+  color: var(--bad);
+}
+.score {
+  color: var(--warn);
+  font-weight: 600;
+}
+.score.good {
+  color: var(--good);
+}
+.score.bad {
+  color: var(--bad);
+}
+.score .hint {
+  font-weight: 400;
+}
+th a {
+  color: inherit;
+}
+.by-case td:first-child {
+  font-weight: 500;
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--raised);
+}
+progress::-webkit-progress-bar {
+  background: var(--raised);
+}
+progress::-webkit-progress-value {
+  background: var(--accent);
+}
+progress::-moz-progress-bar {
+  background: var(--accent);
+}
+.cases,
+.checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cases > li + li {
+  border-top: 1px solid var(--line);
+}
+.case summary,
+.case.waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 52px;
+  padding: 10px 16px;
+}
+.case summary:hover {
+  background: var(--canvas);
+}
+.case strong {
+  flex: 1 1 320px;
+  font-weight: 600;
+}
+.case summary {
+  position: relative;
+  padding-right: 46px;
+}
+.case > summary > .icon {
+  position: absolute;
+  top: 18px;
+  right: 16px;
+  color: var(--muted);
+}
+.variable .tool-head .code {
+  flex: 1;
+}
+.case[open] > summary > .icon {
+  transform: rotate(90deg);
+}
+.case-body,
+.try {
+  display: grid;
+  gap: 16px;
+}
+.case-body {
+  padding: 4px 16px 20px;
+}
+.case-body h3 {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+}
+.case-body p,
+.case-body .try ul {
+  margin: 0;
+}
+.case-body .try ul {
+  padding-left: 20px;
+}
+.case-body .tool {
+  margin: 6px 0 0;
+}
+.checks li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  min-height: 32px;
+}
+.checks .score {
+  min-width: 52px;
+}
 .panel {
   margin-top: 20px;
   overflow: hidden;
@@ -822,6 +950,13 @@ button.provider:hover {
 .option .code {
   flex: 1;
 }
+.option.off {
+  color: var(--muted);
+  cursor: default;
+}
+.words p {
+  margin: 0 0 8px;
+}
 .option:hover {
   background: var(--raised);
 }
@@ -854,6 +989,12 @@ button.provider[aria-pressed="true"],
 .choices fieldset .hint,
 .choices fieldset .problem {
   margin: 4px 0 10px;
+}
+.choices fieldset .option .hint {
+  margin: 0;
+}
+.choices .models + .hint {
+  margin: 10px 0 0;
 }
 .save {
   display: grid;
@@ -1260,6 +1401,13 @@ main.fill {
   }
   .stat dt {
     padding: 0;
+  }
+  .stat:has(.hint) {
+    display: block;
+    padding: 12px;
+  }
+  .stat:has(.hint) dd {
+    margin: 2px 0 0;
   }
   .panel-head > .buttons:has(.search) {
     flex-basis: 100%;

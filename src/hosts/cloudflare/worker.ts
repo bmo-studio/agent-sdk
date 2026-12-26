@@ -57,7 +57,7 @@ export interface CreateWorkerOptions {
   encryptionKeySecret?: string;
   /**
    * The questions people can put to the agent from the admin API to test it (see `defineEvals`). They run in the
-   * `Evals` Durable Object against the suite's fakes and the test databases of `bindings.evalSources`.
+   * `Evals` Durable Object against the suite's fakes.
    */
   evals?: EvalSuite;
   tracer?: Tracer;
@@ -113,7 +113,7 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
   function evalsFor(env: unknown, config: HostConfig, model: ModelService): EvalService | undefined {
     const suite = options.evals;
     if (!suite) return undefined;
-    const { namespace, problem } = evalConfig(env, options.bindings ?? {}, Object.keys(suite.databases ?? {}));
+    const { namespace, problem } = evalConfig(env, options.bindings ?? {});
     const stub = () => namespace!.get(namespace!.idFromName(agent.name)) as unknown as EvalsStub;
     const store = new AgentStore(d1Store(config.db), agent.name);
     return createEvalService({
@@ -280,8 +280,8 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
   }
 
   /**
-   * Hosts the eval runner: one try per alarm, apart from the staff's queue. It is given the test databases and the suite's
-   * fakes, never the live SQL sources, services, tool secrets or chat.
+   * Hosts the eval runner: one try per alarm, apart from the staff's queue. It is given the suite's fakes,
+   * never the live SQL sources, services, tool secrets or chat.
    */
   class Evals extends DurableObject {
     private readonly runner: EvalRunner | undefined;
@@ -291,7 +291,7 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
       const suite = options.evals;
       if (!suite || options.api === false) return;
       const config = hostConfig(env, options.bindings);
-      const evals = evalConfig(env, options.bindings ?? {}, Object.keys(suite.databases ?? {}));
+      const evals = evalConfig(env, options.bindings ?? {});
       const { token, encryptionKey } = encryptionFor(config);
       const store = new AgentStore(d1Store(config.db), agent.name);
       const clock = { now: () => Date.now() };
@@ -300,8 +300,6 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
         suite,
         model: createModelService({ model: modelFor(config), store, clock, agent: agent.name, encryptionKeys: [encryptionKey, token], audit: async () => {} }),
         store,
-        sql: pgSource(evals.sources),
-        liveSources: Object.keys(config.sources),
         host: {
           state: durableKeyValue(state.storage),
           wakeAt: (at) => state.storage.setAlarm(at),

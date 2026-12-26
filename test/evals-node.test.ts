@@ -55,8 +55,6 @@ async function boot(file: string, model: ModelClient) {
     suite,
     store: agentStore,
     model: runtime.model,
-    sql: { names: () => [], connect: async () => Promise.reject(new Error("unused")) },
-    liveSources: [],
     clock,
     host: {
       state: sqliteState(store),

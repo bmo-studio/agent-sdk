@@ -528,7 +528,7 @@ mounts it at `/api/v1`) returns a handler over web-standard `Request` and `Respo
 | `PUT /mcp-servers` | saves `{ config, secrets?, reviewed?, version }`: `config` holds every added server, `secrets` is `{ server: { NAME: token } }`, and `reviewed` comes from the preview; a new tool saved without it stays off |
 | `GET /evals` | what a run can use: the cases and their checks, the models (the live one first), the run in progress, the runs left in 24 hours, and the `problem` that keeps runs from starting |
 | `GET /evals/runs?limit=` | the latest runs, newest first, with their totals |
-| `POST /evals/runs` | starts a run and returns it (202): `{ model?: { provider, model } }`, one of the models above, else the live one. 409 while another run is in progress, 429 when the day's runs are used up, 422 when the test database or a toolkit is not as it should be |
+| `POST /evals/runs` | starts a run and returns it (202): `{ model?: { provider, model } }`, one of the models above, else the live one. 409 while another run is in progress, 429 when the day's runs are used up, 422 when a binding, a toolkit or a fake is not as it should be |
 | `GET /evals/runs/:id` | one run: each case with its tries, and the `snapshot` it was made with |
 | `GET /memory` | the notes, with where each came from, and the characters used |
 | `POST /memory` | adds a note: `{ text }` |
@@ -554,7 +554,8 @@ The Cloudflare host serves a page at `/admin` with the agent's prompt (edit, ver
 memory (read, add, edit and delete notes), its triggers (instructions, runs, pause and resume), its schedules (list, create, edit, change a code schedule's prompt,
 pause, resume, run, delete and run history), its tools (turn off or on, add Confirm, change the description, version
 history), its MCP servers (add and edit with a form or as JSON, turn their tools on or off, check the connection, remove)
-and its model (provider, model, effort, history, back to the deployment's, and provider keys). Its Runtime page shows where the agent runs,
+and its model (provider, model, effort, history, back to the deployment's, and provider keys). For an agent with [evals](#evals), its
+Evals page starts runs, with another model if people like, and shows their progress, answers and saved setup. Its Runtime page shows where the agent runs,
 whether it is connected and when its clock last ticked, and changes nothing. Its Chat page talks to the agent (see Chat). The UI is on when the admin token is set, and people sign in with that token. The token stays in the browser
 tab (`sessionStorage`) and goes only to the API on the same origin. Everyone shares it, so to remove one person, change
 the secret. The audit log records every change made here as `admin-ui`, not who made it.
@@ -587,7 +588,7 @@ built page is out of date.
 
 ## Evals
 
-Evals ask the agent real questions with a real model and check its answers. People start them from the admin API, and
+Evals ask the agent real questions with a real model and check its answers. People start them from the admin UI or API, and
 every run is kept with its results. A suite says what to ask, and what stands in for the outside world:
 
 ```ts
@@ -606,10 +607,32 @@ export const evals = defineEvals({
   ],
   tries: 3, // per case, the default
   models: [{ provider: "openai", model: "gpt-6-luna" }], // besides the live one
-  databases: { app: "app_eval" }, // SqlSource name -> the database's own name
-  fakes: () => fakeGitea(), // { services?, secrets?, ...anything the checks read as `fakes` }
+  fakes: () => {
+    const issues: string[] = [];
+    return {
+      issues, // anything else here is for the checks, which read it as `fakes`
+      tools: {
+        query_db: ({ sql }) => (/\borders\b/i.test(sql) ? { rows: [{ count: 7 }] } : undefined),
+        create_issue: ({ title }) => ({ number: issues.push(title) }),
+      },
+    };
+  },
 });
 ```
+
+**Tools are faked by name**, so evals need nothing of what is behind them: no database, server or key. For each call, the
+function gets the checked input and returns what the tool would.
+
+- It throws a `ToolFailure` to make the tool fail, which the agent then has to handle.
+- It returns `undefined`, or is missing, when there is no answer. The try then stops as an `error`, and the real tool never
+  runs. Its input is kept with the run, so you can see what to add. Any other error thrown does the same, so a fake that
+  breaks does not count against the agent.
+- The tool's name, description, input check and approval stay the agent's own.
+- For a tool the agent has only outside its code, such as from an MCP server added in the admin UI, give a whole tool made
+  with `defineTool` in place of the function, under the same name and with the same description and input.
+
+A fixed answer does not show whether the model's own input was right, such as its SQL. For that, let the function run the
+input on a test system of your own and turn a refused query into a `ToolFailure`. The evals do not need to know about it.
 
 The suite, the runner and the API are the same on every host. A host only keeps the runner's state and wakes it up.
 
@@ -619,7 +642,7 @@ The suite, the runner and the API are the same on every host. A host only keeps 
 const worker = createWorker(agent, {
   channel,
   evals,
-  bindings: { sources: { app: "APP_DB" }, evalSources: { app: "APP_EVAL_DB" } },
+  bindings: { sources: { app: "APP_DB" } },
 });
 export class Evals extends worker.Evals {}
 ```
@@ -627,20 +650,17 @@ export class Evals extends worker.Evals {}
 ```jsonc
 "durable_objects": { "bindings": [{ "name": "GATEWAY", "class_name": "Gateway" }, { "name": "EVALS", "class_name": "Evals" }] },
 "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway"] }, { "tag": "v2", "new_sqlite_classes": ["Evals"] }],
-"hyperdrive": [{ "binding": "APP_DB", "id": "..." }, { "binding": "APP_EVAL_DB", "id": "..." }],
 "version_metadata": { "binding": "CF_VERSION_METADATA" } // optional: records the Worker's version with each run
 ```
 
 **On another host**, such as a Node process on a VPS, build the same parts next to `createRuntime`
-(`pgSource` and `nodeSqliteStore` are exported from `@bmo-studio/agent-sdk/testing`):
+(`nodeSqliteStore` is exported from `@bmo-studio/agent-sdk/testing`):
 
 ```ts
 const runner = createEvalRunner({
   agent, suite: evals, clock,
   store: new AgentStore(store, agent.name),
   model: runtime.model,
-  sql: pgSource({ app: process.env.APP_EVAL_DATABASE_URL! }), // the test databases only
-  liveSources: ["app"],
   host: {
     state, // a KeyValue that survives a restart, such as a table in SQLite
     wakeAt: async (at) => {
@@ -666,20 +686,19 @@ How it works, on any host:
   prompt and tools are the ones tested, even while it is paused; other triggers are not.
 - **Model keys** are the ones entered in the admin UI. A model whose provider has none cannot be chosen.
 - **Results**: `passed` of `total` cases. A case passes only if every try does. A try is `pass`, `fail`, `error` (the model,
-  the database, a toolkit or a check failed, or it took longer than `tryTimeoutMs`, 5 minutes by default, so it says nothing
-  about the agent) or `interrupted` (cut off by a deploy or a restart, and not asked again).
+  a toolkit or a check failed, a fake could not answer, or it took longer than `tryTimeoutMs`, 5 minutes by default, so
+  it says nothing about the agent) or `interrupted` (cut off by a deploy or a restart, and not asked again).
 - **Status**: a run is `failed` when a `mustPass` check failed, whatever else happened; else `error` when any try ended in an
   error or was interrupted; else `failed` or `passed`. Checks of a try with an error do not count as must-pass failures, but
-  are shown when there was an answer. `tries` has the counts, so a failed run with errors can be told apart.
-- **Isolation**: every try has an empty store, a fake chat and fresh `fakes`. The runner is given no live SQL source, service,
-  tool secret or added MCP server. Tools must reach the world through their context for this to hold: one that calls `fetch`
-  itself is stopped only by its missing secret.
-- **Test databases**: every live source needs one, under another binding. Each connection asks for `current_database()` and is
-  refused unless it is the name in `databases`. A run does not start until that works.
+  are shown when there was an answer. `tries` has the counts, so a failed run with errors can be told apart, and `caseTries`
+  has them by case. `live` and `promptVersion` say what the run tested, so runs can be compared without reading each one.
+- **Isolation**: every try has an empty store and memory, a fake chat and fresh `fakes`. No tool runs its own code, and the
+  runner is given no live SQL source, service, tool secret or added MCP server. Only a toolkit's `load` runs, against
+  `fakes.services` and `fakes.secrets`.
 - **Limits**: one run at a time, `runsPerDay` (default 10) in any 24 hours, one try at a time, apart from the staff's
   questions. Runs are not purged with the audit log.
 
-From a command line or CI, `runEvalSuite({ agent, suite, model, sql, store: () => nodeSqliteStore() })` runs the same cases by
+From a command line or CI, `runEvalSuite({ agent, suite, model, store: () => nodeSqliteStore() })` runs the same cases by
 the same rules and saves nothing. It tests the code's prompt unless `saved` is given.
 
 ## Adding a channel, model or host
@@ -718,7 +737,7 @@ Always on; nothing in `defineAgent` turns them off.
 | Memory | Off by default. Notes reach the model as data, are capped in size, and are refused if they hold an email or phone number. Scheduled runs and the admin chat cannot save. |
 | Schedules | Off by default. Runs use only `schedules.tools`, never the schedule tools, at most every `minIntervalMinutes` (chat schedules hourly). A chat schedule (`schedule_create`, itself confirmed) expires after 30 days and counts against its creator's hourly limit; API and code schedules share `maxRunsPerDay` and get no Confirm tools. Every run re-checks its channel against `access`. |
 | MCP servers | Only admins add them. Requests go to public host names over HTTPS without redirects, or to the private services the host binds. Tools start off, turn off when the server changes them, and reach schedules and triggers only if the code lists them. Tokens are encrypted and sent only to their server's host. |
-| Evals | Off unless the code passes a suite. They get fakes and named test databases, never the live ones; one run at a time, `runsPerDay` a day. |
+| Evals | Off unless the code passes a suite. Their tools only give the suite's fake answers; one run at a time, `runsPerDay` a day. |
 | Admin API | Answers nothing until a bearer token of 32+ characters is set; compares it in constant time; the token is not one of the tools' secrets. |
 | Audit | A row for every message, tool call (with arguments), refusal, confirmation, reply (with its provider and model) and change made through the admin API, purged after `retentionDays`. |
 | Model input | Only the prompt, the memory's notes, the thread and tool results. Secrets, ids and configuration stay out of the context. |

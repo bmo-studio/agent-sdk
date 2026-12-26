@@ -31,10 +31,22 @@ export function formatTime(iso: string | null, timeZone?: string | null): string
 
 export const formatDay = (iso: string): string => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(new Date(iso));
 
+/** Without the weekday and year, for places that show many times. */
+export function formatShort(iso: string): string {
+  return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+}
+
+export function formatSeconds(value: number, digits = 0): string {
+  if (value < 59.5) return `${Number(value.toFixed(digits))} s`;
+  const seconds = Math.round(value);
+  return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+export const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
 export function formatDuration(run: Pick<ScheduleRunView, "startedAt" | "finishedAt">): string {
   if (!run.finishedAt) return "—";
-  const seconds = Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000));
-  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return formatSeconds(Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000);
 }
 
 export function formatAgo(ms: number): string {

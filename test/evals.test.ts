@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createAdminApi, defineAgent, defineTool, sqlReadonly, z, type Agent, type PgClient, type SqlSource, type Toolkit } from "../src/index.js";
-import { createEvalRunner, createEvalService, defineEvals, runEvalSuite, testSource, type EvalRunDetail, type EvalRunner, type EvalSuite } from "../src/evals/index.js";
+import { createAdminApi, defineAgent, defineTool, sqlReadonly, z, type Agent, type Toolkit } from "../src/index.js";
+import { createEvalRunner, createEvalService, defineEvals, runEvalSuite, ToolFailure, type EvalRunDetail, type EvalFakes, type EvalRunner, type EvalSuite, type FakeTool } from "../src/evals/index.js";
 import { SDK_VERSION } from "../src/version.js";
 import type { ModelClient, ModelRequest, ModelResponse, SwitchableModel } from "../src/models/types.js";
 import { createModelService } from "../src/runtime/model-service.js";
@@ -10,7 +10,6 @@ import { AgentStore } from "../src/store-sql/index.js";
 import { callTool, createHarness, memoryKeyValue, nodeSqliteStore, reply, scriptedModel } from "../src/testing/index.js";
 
 const TOKEN = "t".repeat(40);
-const DB = "agent_eval";
 const KEY = "made-up-openai-0123456789";
 
 const saveNote = defineTool({
@@ -30,52 +29,32 @@ const agent = defineAgent({
   audit: { retentionDays: 30 },
 });
 
-/** A Postgres that counts 7 clubs, and can be broken. */
-function fakePg(options: { database?: string; connect?: unknown; query?: (sql: string) => unknown } = {}) {
-  const state = { connects: 0, open: 0, ...options };
-  const source: SqlSource = {
-    names: () => ["app"],
-    async connect(): Promise<PgClient> {
-      if (state.connect) throw state.connect;
-      state.connects++;
-      state.open++;
-      return {
-        async query(sql) {
-          const failure = state.query?.(sql);
-          if (failure) throw failure;
-          if (sql.includes("current_database")) return { rows: [{ name: state.database ?? DB }] };
-          return sql.startsWith("FETCH") ? { rows: [{ n: 7 }], fields: [{ name: "n" }] } : { rows: [] };
-        },
-        release: async () => void state.open--,
-      };
-    },
-  };
-  return { source, state };
+interface Fakes extends EvalFakes {
+  notes: string[];
 }
 
-function fakes() {
+function fakes(tools: Record<string, FakeTool> = {}): Fakes {
   const notes: string[] = [];
   return {
     notes,
-    services: {
-      names: () => ["notes"],
-      fetch: async (_service: string, request: Request) => {
-        notes.push(await request.text());
-        return Response.json({ saved: notes.length });
-      },
+    tools: {
+      query: ({ sql }) => (sql.includes("clubs") ? { rows: [{ n: 7 }] } : undefined),
+      save_note: ({ text }) => ({ saved: notes.push(text) }),
+      ...tools,
     },
   };
 }
 
-const suite = defineEvals({
+const withTools = (tools: Record<string, FakeTool>) => defineEvals({ ...suite, fakes: () => fakes(tools) });
+
+const suite = defineEvals<Fakes>({
   cases: [
     { name: "counts clubs", question: "how many clubs?", checks: [{ name: "says 7", check: (answer) => /\b7\b/.test(answer) || "did not say 7" }, { name: "leaks no phone", mustPass: true, check: (answer) => !answer.includes("0912") }] },
     { name: "saves a note", question: "note this", checks: [{ name: "one note", check: (_answer, { fakes: f }) => f.notes.length === 1 || `${f.notes.length} notes` }] },
   ],
   tries: 2,
   models: [{ provider: "openai", model: "small" }, { provider: "claude", model: "unset" }, { provider: "openai", model: "big", effort: "high" }],
-  databases: { app: DB },
-  fakes,
+  fakes: () => fakes(),
   runsPerDay: 3,
   versions: { app: "abc123" },
 });
@@ -110,7 +89,7 @@ async function saveKey(store: AgentStore, name: string) {
 
 type Answer = (request: ModelRequest) => ModelResponse | Promise<ModelResponse>;
 
-function setup(options: { answer?: Answer; suite?: EvalSuite; agent?: Agent; pg?: ReturnType<typeof fakePg>; liveSources?: string[]; fixed?: ModelClient; problem?: string } = {}): Setup {
+function setup(options: { answer?: Answer; suite?: EvalSuite; agent?: Agent; fixed?: ModelClient; problem?: string } = {}): Setup {
   const subject = options.agent ?? agent;
   const db = nodeSqliteStore();
   const store = new AgentStore(db, subject.name);
@@ -145,8 +124,6 @@ function setup(options: { answer?: Answer; suite?: EvalSuite; agent?: Agent; pg?
       suite: changes.suite ?? options.suite ?? suite,
       model: { client: models.client, get: async () => (await ready, models.get()) },
       store,
-      sql: (options.pg ?? fakePg()).source,
-      liveSources: options.liveSources ?? ["app"],
       host: { state, wakeAt: async (at) => void alarms.push(at), tryStore: () => nodeSqliteStore() },
       clock: time,
       versions: { worker: "v1" },
@@ -190,8 +167,8 @@ describe("defineEvals", () => {
   it("refuses a suite that cannot work", () => {
     const check = { name: "ok", check: () => true };
     expect(() => defineEvals({ cases: [] })).toThrow("cases is empty");
-    expect(() => defineEvals({ cases: [{ name: "a", question: "", checks: [] }, { name: "a", question: "q", checks: [check, check] }], tries: 0, databases: { app: "" } })).toThrow(
-      /"a" is listed twice.*question is empty.*checks is empty.*check "ok" is listed twice.*tries must be.*databases.app is empty/,
+    expect(() => defineEvals({ cases: [{ name: "a", question: "", checks: [] }, { name: "a", question: "q", checks: [check, check] }], tries: 0 })).toThrow(
+      /"a" is listed twice.*question is empty.*checks is empty.*check "ok" is listed twice.*tries must be/,
     );
   });
 });
@@ -223,7 +200,6 @@ describe("a run", () => {
       prompt: { text: "You are PM.", version: 0, isDefault: true },
       trigger: null,
       limits: { steps: 4, questionsPerHour: 5, maxTokens: 10_000, resultRows: 200, resultBytes: 16_384 },
-      databases: { app: DB },
       versions: { app: "abc123", worker: "v1", sdk: SDK_VERSION },
     });
     expect(run.snapshot.tools.map((t) => [t.name, t.approval, typeof t.inputSchema])).toEqual([["query", "auto", "object"], ["save_note", "auto", "object"]]);
@@ -264,29 +240,65 @@ describe("a run", () => {
     expect(first!.checks.every((check) => check.passed === null)).toBe(true);
   });
 
-  it("shows a database that goes away as an error although the agent answers, and a bad query as a fail", async () => {
-    const pg = fakePg();
-    const down = setup({ pg });
-    const id = await down.runner.start({}, "an");
-    pg.state.connect = new Error("connect ECONNREFUSED postgres://u:secret@db/x");
-    await down.drain();
-    const run = (await down.api("GET", `/evals/runs/${id}`)).body as EvalRunDetail;
-    expect(run.status).toBe("error");
-    expect(run.cases[0]!.tries[0]).toMatchObject({ status: "error", answer: "There are 7 clubs.", error: "database: connect ECONNREFUSED postgres://u:[password]@db/x" });
-    // The case that needs no database is not affected.
+  it("makes a try an error when a tool call has no fake answer, without another model call", async () => {
+    const s = setup({ suite: withTools({ query: () => undefined }) });
+    const run = await s.run();
+    expect(statuses(run)).toEqual([["error", "error error"], ["pass", "pass pass"]]);
+    expect(run.cases[0]!.tries[0]).toMatchObject({
+      answer: null,
+      error: "tool: the evals have no fake answer for this call of query",
+      toolCalls: [{ tool: "query", input: { sql: "SELECT count(*) AS n FROM clubs" } }],
+      modelCalls: 1,
+    });
+    // The same for a tool the suite says nothing about. Its own code, which would call the notes service, does not run.
+    const { save_note: _, ...others } = fakes().tools!;
+    const silent = await setup({ suite: defineEvals({ ...suite, fakes: () => ({ notes: [], tools: others }) }) }).run();
+    expect(silent.cases[1]!.tries[0]!.error).toBe("tool: the evals have no fake answer for this call of save_note");
+  });
+
+  it("lets a fake fail as the real tool would, which the agent has to handle", async () => {
+    const down = withTools({
+      query: () => {
+        throw new ToolFailure('column "nope" does not exist');
+      },
+    });
+    const run = await setup({ suite: down, answer: (r) => (r.messages.length > 1 && JSON.stringify(r.messages).includes("clubs") ? reply("I could not find out.") : goodModel(r)) }).run();
+    expect(run.status).toBe("failed");
+    expect(run.cases[0]!.tries[0]).toMatchObject({ status: "fail", error: null, toolCalls: [{ error: 'Error: column "nope" does not exist' }] });
+  });
+
+  it("does not blame the agent for a fake that breaks", async () => {
+    const down = withTools({
+      query: async () => {
+        throw new Error("connect ECONNREFUSED postgres://u:secret@db/x");
+      },
+    });
+    const run = await setup({ suite: down }).run();
+    expect(run.cases[0]!.tries[0]).toMatchObject({ status: "error", answer: null, modelCalls: 1, error: "tool: the fake of query broke: connect ECONNREFUSED postgres://u:[password]@db/x" });
     expect(run.cases[1]!.status).toBe("pass");
+  });
 
-    const lost = await setup({ pg: fakePg({ query: (sql) => sql.startsWith("FETCH") && new Error("Connection terminated unexpectedly") }) }).run();
-    expect(lost.cases[0]!.status).toBe("error");
-    const shutdown = await setup({ pg: fakePg({ query: (sql) => sql.startsWith("FETCH") && Object.assign(new Error("terminating connection"), { code: "57P01" }) }) }).run();
-    expect(shutdown.cases[0]!.status).toBe("error");
+  it("checks the input and asks for Confirm as the agent's own tool does", async () => {
+    const asks = defineAgent({ ...agent, tools: [agent.tools[0]!, { ...saveNote, approval: "confirm" }] });
+    const run = await setup({ agent: asks, answer: (r) => (r.messages.length === 1 ? callTool("save_note", JSON.stringify(r.messages).includes("clubs") ? { text: 1 } : { text: "x" }) : reply("7")) }).run();
+    expect(run.cases[0]!.tries[0]!.toolCalls[0]!.error).toBe("invalid input");
+    expect(run.cases[1]!.tries[0]).toMatchObject({ status: "fail", checks: [{ reason: "0 notes" }], toolCalls: [{ tool: "save_note", waitsForConfirm: true }] });
+  });
 
-    const badSql = await setup({
-      pg: fakePg({ query: (sql) => sql.startsWith("DECLARE") && Object.assign(new Error('column "nope" does not exist'), { code: "42703" }) }),
-      answer: (r) => (r.messages.length === 1 ? goodModel(r) : JSON.stringify(r.messages).includes("clubs") ? reply("I could not find out.") : reply("Saved.")),
-    }).run();
-    expect(badSql.status).toBe("failed");
-    expect(badSql.cases[0]!.tries[0]).toMatchObject({ status: "fail", error: null, toolCalls: [{ error: 'Error: column "nope" does not exist' }] });
+  it("offers a tool the agent has only outside its code, and fakes those of a toolkit", async () => {
+    const created: string[] = [];
+    const issue = defineTool({ name: "gitea_issue", description: "Creates an issue.", input: z.object({ title: z.string() }), approval: "auto", run: async (_ctx, { title }) => ({ number: created.push(title) }) });
+    const kit: Toolkit = { kind: "toolkit", name: "kit", load: async () => [{ ...saveNote, name: "extra" }] };
+    const s = setup({
+      agent: defineAgent({ ...agent, tools: [...agent.tools, kit] }),
+      suite: withTools({ gitea_issue: issue, extra: () => "kit" }),
+      answer: (r) => (r.messages.length === 1 ? callTool(JSON.stringify(r.messages).includes("clubs") ? "gitea_issue" : "extra", { title: "x", text: "x" }) : reply("7")),
+    });
+    const run = await s.run();
+    expect(run.snapshot.tools.map((t) => t.name)).toEqual(["query", "save_note", "extra", "gitea_issue"]);
+    expect(run.cases[0]!.status).toBe("pass");
+    expect(created).toEqual(["x", "x"]);
+    expect(JSON.stringify(s.requests.at(-1)!.request.messages)).toContain("kit");
   });
 
   it("counts a toolkit that stops loading and a check that throws as errors", async () => {
@@ -483,32 +495,23 @@ describe("what a run uses", () => {
     expect((await s.api("GET", "/evals")).body.models).toEqual([{ provider: null, model: "scripted", effort: null, live: true, connected: true }]);
   });
 
-  it("refuses to start on anything but the test database", async () => {
+  it("does not start when the deployment or a fake is wrong", async () => {
     const start = async (options: Parameters<typeof setup>[0]) => {
       const s = setup(options);
       const { status, body } = await s.api("POST", "/evals/runs", {});
       expect(s.requests).toHaveLength(0);
-      expect((await s.store.evalRuns(10)).length).toBe(0);
-      expect(options?.pg?.state.open ?? 0).toBe(0);
+      expect(await s.store.evalRuns(10)).toEqual([]);
       return `${status} ${body.error.code}: ${body.error.message}`;
     };
-    expect(await start({ pg: fakePg({ database: "production" }) })).toBe('422 check_failed: the source app is connected to "production", not to the test database "agent_eval"');
-    expect(await start({ pg: fakePg({ connect: new Error("connect ECONNREFUSED") }) })).toBe("422 check_failed: connect ECONNREFUSED");
-    expect(await start({ liveSources: ["app", "billing"] })).toBe("422 check_failed: the evals have no test database for billing");
-    expect(await start({ problem: "missing Hyperdrive binding EVAL_DB" })).toBe("422 check_failed: missing Hyperdrive binding EVAL_DB");
+    expect(await start({ suite: withTools({ qeury: () => 1 }) })).toBe("422 check_failed: the evals fake the tool qeury, which the agent does not have");
+    expect(await start({ suite: withTools({ other: saveNote }) })).toBe("422 check_failed: the evals fake the tool other, which the agent does not have");
+    expect(await start({ problem: "missing Durable Object binding EVALS" })).toBe("422 check_failed: missing Durable Object binding EVALS");
   });
 
-  it("checks the database again on every connection", async () => {
-    const pg = fakePg();
-    const s = setup({ pg });
-    const id = await s.runner.start({}, "an");
-    pg.state.database = "production";
-    await s.drain();
-    const run = (await s.api("GET", `/evals/runs/${id}`)).body as EvalRunDetail;
-    expect(run.cases[0]!.tries[0]).toMatchObject({ status: "error" });
-    expect(run.cases[0]!.tries[0]!.error).toContain('connected to "production"');
-    expect(pg.state.open).toBe(0);
-    await expect(testSource({ app: DB }, pg.source).connect("other")).rejects.toThrow("no test database for the source other");
+  it("works for an agent with a memory, which is empty", async () => {
+    const run = await setup({ agent: defineAgent({ ...agent, memory: { enabled: true } }) }).run();
+    expect(run.status).toBe("passed");
+    expect(run.snapshot.tools.map((t) => t.name)).toContain("remember");
   });
 });
 
@@ -576,15 +579,26 @@ describe("the API", () => {
     expect(runs[0]).toEqual(Object.fromEntries(Object.entries(second).filter(([key]) => key !== "cases" && key !== "snapshot")));
     expect((await s.api("GET", "/evals/runs?limit=1")).body.runs).toHaveLength(1);
   });
+
+  it("says in the list which model and prompt a run had, and how each case went", async () => {
+    const s = setup({ answer: (request) => (request.system.includes("Saved") && request.messages.length > 1 ? reply("no idea") : goodModel(request)) });
+    await s.run();
+    await s.store.savePrompt({ text: "Saved prompt of PM.", createdAt: 1, createdBy: "an" }, 0);
+    s.clock.at += 1000;
+    await s.run({ model: { provider: "openai", model: "small" } });
+    const [changed, first] = (await s.api("GET", "/evals/runs")).body.runs;
+    expect(first).toMatchObject({ live: true, promptVersion: 0, caseTries: [{ name: "counts clubs", tries: { pass: 2, fail: 0 } }, { name: "saves a note", tries: { pass: 2, fail: 0 } }] });
+    expect(changed).toMatchObject({ live: false, promptVersion: 1, tries: { pass: 2, fail: 2 }, caseTries: [{ name: "counts clubs", tries: { pass: 0, fail: 2 } }, { name: "saves a note", tries: { pass: 2, fail: 0 } }] });
+  });
 });
 
 describe("runEvalSuite", () => {
   it("runs the same cases by the same rules without a runner", async () => {
     const model: ModelClient = { id: "m", complete: async (request) => goodModel(request) };
-    const report = await runEvalSuite({ agent, suite, model, sql: fakePg().source, store: () => nodeSqliteStore() });
+    const report = await runEvalSuite({ agent, suite, model, store: () => nodeSqliteStore() });
     expect(report).toMatchObject({ status: "passed", passed: 2, total: 2 });
     expect(report.results).toHaveLength(4);
-    const wrong = await runEvalSuite({ agent, suite, model, sql: fakePg({ database: "production" }).source, store: () => nodeSqliteStore() });
+    const wrong = await runEvalSuite({ agent, suite: withTools({ query: () => undefined }), model, store: () => nodeSqliteStore() });
     expect(wrong).toMatchObject({ status: "error", passed: 1 });
   });
 });

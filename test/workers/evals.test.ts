@@ -82,16 +82,9 @@ describe("the eval Durable Object", () => {
 });
 
 describe("evalConfig", () => {
-  const db = { connectionString: "postgres://x" };
-  const names = { sources: { app: "APP_DB" }, evalSources: { app: "EVAL_DB" } };
-
-  it("needs a runner and a separate test database for every live source", () => {
-    expect(evalConfig({ EVALS: {}, APP_DB: db, EVAL_DB: db }, names, ["app"])).toMatchObject({ problem: null, sources: { app: "postgres://x" } });
-    expect(evalConfig({ APP_DB: db }, names, ["app"]).problem).toBe("missing Durable Object binding EVALS; missing Hyperdrive binding EVAL_DB");
-    expect(evalConfig({ EVALS: {}, APP_DB: db }, { sources: { app: "APP_DB" } }, []).problem).toBe("the evals have no test database for the source app");
-    expect(evalConfig({ EVALS: {}, APP_DB: db }, { sources: { app: "APP_DB" } }, ["app"]).problem).toBe("bindings.evalSources has no test database for the source app");
-    const same = evalConfig({ EVALS: {}, APP_DB: db }, { sources: { app: "APP_DB" }, evalSources: { app: "APP_DB" } }, ["app"]);
-    expect(same).toMatchObject({ problem: "the test database of the source app uses the live binding APP_DB", sources: {} });
+  it("needs only the runner", () => {
+    expect(evalConfig({ EVALS: {} }, { sources: { app: "APP_DB" } })).toMatchObject({ problem: null });
+    expect(evalConfig({}, {}).problem).toBe("missing Durable Object binding EVALS");
   });
 
   it("limits a try to what an alarm allows", () => {
@@ -100,7 +93,7 @@ describe("evalConfig", () => {
   });
 
   it("leaves the agent running when only its evals are set up wrong", async () => {
-    const suite = defineEvals({ cases: [{ name: "a", question: "b", checks: [{ name: "c", check: () => true }] }], databases: { app: "agent_eval" } });
+    const suite = defineEvals({ cases: [{ name: "a", question: "b", checks: [{ name: "c", check: () => true }] }] });
     const worker = createWorker(echoAgent, { channel: discordChannel(), model: () => ({ id: "m", complete: async () => { throw new Error("unused"); } }), evals: suite, log: () => {} });
     const send = (path: string, method = "GET") => worker.fetch(new Request(`https://agent/api/v1${path}`, { method, headers: auth }), { ...env, EVALS: undefined }, createExecutionContext());
     expect((await send("/agent")).status).toBe(200);

@@ -1,6 +1,6 @@
 export * from "./suite.js";
 export * from "./status.js";
-export { runEvalSuite, runEvalTry, testSource, type EvalSuiteReport, type EvalTryOptions, type EvalTryResult } from "./try.js";
+export { runEvalSuite, runEvalTry, type EvalSuiteReport, type EvalTryOptions, type EvalTryResult } from "./try.js";
 export {
   createEvalRunner,
   type EvalCaseInfo,

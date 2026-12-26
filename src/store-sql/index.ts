@@ -247,6 +247,10 @@ export interface EvalRunRow {
   provider: string | null;
   model: string;
   effort: string | null;
+  /** It was the model staff got when the run started. */
+  live: boolean;
+  /** The prompt's version in its history, 0 for the default from code. */
+  promptVersion: number;
   /** Cases whose every try passed, of `total` cases. */
   passed: number;
   total: number;
@@ -260,6 +264,12 @@ export interface EvalRunRow {
 
 /** How many of a run's tries have each status. */
 export type EvalTryCounts = Record<EvalTryStatus, number>;
+
+/** One case's tries in a run, by status. */
+export interface EvalCaseTries {
+  name: string;
+  tries: EvalTryCounts;
+}
 
 const applied = new WeakSet<SqlStore>();
 
@@ -359,6 +369,8 @@ function toEvalRun(row: Row): EvalRunRow {
     provider: row.provider == null ? null : str(row.provider),
     model: str(row.model),
     effort: row.effort == null ? null : str(row.effort),
+    live: num(row.live) === 1,
+    promptVersion: num(row.prompt_version),
     passed: num(row.passed),
     total: num(row.total),
     mustPassFailed: num(row.must_pass_failed) === 1,
@@ -389,7 +401,8 @@ function toEvalResult(row: Row): EvalResultRow {
 }
 
 const EVAL_RUN_COLUMNS =
-  "id, status, started_by, provider, model, effort, passed, total, must_pass_failed, started_at, finished_at, input_tokens, output_tokens, error";
+  "id, status, started_by, provider, model, effort, passed, total, must_pass_failed, started_at, finished_at, input_tokens, output_tokens, error, \
+json_extract(snapshot, '$.model.live') AS live, json_extract(snapshot, '$.prompt.version') AS prompt_version";
 
 function toNote(row: Row): Note {
   return {
@@ -1050,20 +1063,23 @@ export class AgentStore {
     return rows.map(toEvalResult);
   }
 
-  /** The tries of the newest `limit` runs, counted by status. */
-  async evalTryCounts(limit: number): Promise<Map<string, EvalTryCounts>> {
+  /** The tries of each case of the newest `limit` runs, counted by status, with the cases in the order they run. */
+  async evalCaseTries(limit: number): Promise<Map<string, EvalCaseTries[]>> {
     const rows = await this.sql.all(
-      `SELECT run_id, status, COUNT(*) AS n FROM agent_eval_results
-       WHERE agent = ? AND run_id IN (SELECT id FROM agent_eval_runs WHERE agent = ? ORDER BY started_at DESC, rowid DESC LIMIT ?) GROUP BY run_id, status`,
+      `SELECT run_id, case_name, status, COUNT(*) AS n, MIN(position) AS place FROM agent_eval_results
+       WHERE agent = ? AND run_id IN (SELECT id FROM agent_eval_runs WHERE agent = ? ORDER BY started_at DESC, rowid DESC LIMIT ?) GROUP BY run_id, case_name, status ORDER BY place`,
       [this.agent, this.agent, limit],
     );
-    const counts = new Map<string, EvalTryCounts>();
+    const runs = new Map<string, EvalCaseTries[]>();
     for (const row of rows) {
-      const id = str(row.run_id);
-      if (!counts.has(id)) counts.set(id, { queued: 0, running: 0, pass: 0, fail: 0, error: 0, interrupted: 0 });
-      counts.get(id)![str(row.status) as EvalTryStatus] = num(row.n);
+      const [id, name] = [str(row.run_id), str(row.case_name)];
+      if (!runs.has(id)) runs.set(id, []);
+      const cases = runs.get(id)!;
+      let own = cases.find((c) => c.name === name);
+      if (!own) cases.push((own = { name, tries: { queued: 0, running: 0, pass: 0, fail: 0, error: 0, interrupted: 0 } }));
+      own.tries[str(row.status) as EvalTryStatus] = num(row.n);
     }
-    return counts;
+    return runs;
   }
 
   async evalRunsSince(since: number): Promise<number> {

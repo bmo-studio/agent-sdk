@@ -1,10 +1,11 @@
 import { redactKeys } from "../models/provider-message.js";
 import type { ModelClient, ModelRequest, ModelToolSpec } from "../models/types.js";
-import type { PgClient, SqlSource, SqlStore } from "../ports.js";
+import type { SqlStore } from "../ports.js";
 import type { Agent, Tool, TriggerDefinition } from "../runtime/define.js";
 import { operatorTask } from "../runtime/runtime.js";
 import { AgentStore, type EvalCheckResult, type EvalResultRow, type EvalToolCall, type ToolSettingsVersion } from "../store-sql/index.js";
 import { createHarness, type Harness } from "../testing/harness.js";
+import { withFakeTools } from "./fake-tools.js";
 import { summarize, type EvalSummary } from "./status.js";
 import { DEFAULT_EVAL_TRY_TIMEOUT_MS, triesOf, type EvalFakes, type EvalSuite, type EvalSuiteCase } from "./suite.js";
 
@@ -46,8 +47,6 @@ export interface EvalTryOptions {
   suite: EvalSuite;
   evalCase: EvalSuiteCase;
   model: ModelClient;
-  /** The test databases, by source name. Each must be the one `suite.databases` names. */
-  sql?: SqlSource;
   /** An empty store, for this try only. */
   store: SqlStore;
   saved?: SavedSetup;
@@ -57,53 +56,9 @@ export interface EvalTryOptions {
   now?: () => number;
 }
 
-/** SQLSTATEs that say the server, not the query, is at fault: connection, resources, shutdown, system, internal. */
-const SERVER_FAULT = /^(08|53|57P|58|XX)/;
-
-/** Postgres refused the query itself, which is the model's doing. Errors without a SQLSTATE come from the connection. */
-function isQueryError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === "string" && /^(?=.*\d)[0-9A-Z]{5}$/.test(code) && !SERVER_FAULT.test(code);
-}
-
-/**
- * The suite's test databases and nothing else: every new connection must be to the database the suite names for its source.
- * `onError` hears of each failure of the database, but not of a bad query.
- */
-export function testSource(databases: Record<string, string>, inner: SqlSource | undefined, onError: (error: unknown) => void = () => {}): SqlSource {
-  async function connect(name: string): Promise<PgClient> {
-    const expected = Object.hasOwn(databases, name) ? databases[name] : undefined;
-    if (!expected || !inner) throw new Error(`the evals have no test database for the source ${name}`);
-    const client = await inner.connect(name);
-    try {
-      const { rows } = await client.query("SELECT current_database() AS name");
-      if (rows[0]?.name !== expected) throw new Error(`the source ${name} is connected to "${String(rows[0]?.name)}", not to the test database "${expected}"`);
-    } catch (error) {
-      await client.release().catch(() => {});
-      throw error;
-    }
-    return {
-      query: (text, values) =>
-        client.query(text, values).catch((error: unknown) => {
-          if (!isQueryError(error)) onError(error);
-          throw error;
-        }),
-      release: () => client.release(),
-    };
-  }
-  return {
-    names: () => Object.keys(databases),
-    connect: (name) =>
-      connect(name).catch((error: unknown) => {
-        onError(error);
-        throw error;
-      }),
-  };
-}
-
 const specOf = ({ name, description, inputSchema }: ModelToolSpec | Tool): ModelToolSpec => ({ name, description, inputSchema });
 
-async function openHarness(options: Pick<EvalTryOptions, "agent" | "store" | "saved">, model: ModelClient, fakes: EvalFakes, sql: SqlSource, now: number): Promise<Harness> {
+async function openHarness(options: Pick<EvalTryOptions, "agent" | "store" | "saved">, model: ModelClient, fakes: EvalFakes, now: number): Promise<Harness> {
   const { agent, saved } = options;
   const store = new AgentStore(options.store, agent.name);
   await store.migrate();
@@ -111,19 +66,18 @@ async function openHarness(options: Pick<EvalTryOptions, "agent" | "store" | "sa
   const trigger = evalTrigger(agent);
   if (trigger && saved?.triggerPrompt != null) await store.savePrompt({ text: saved.triggerPrompt, createdAt: now, createdBy: "evals" }, 0, trigger.key);
   for (const { tool, ...settings } of saved?.tools ?? []) await store.saveToolSettings(tool, settings, 0);
-  // No `outbound`, and none of the servers admins added: an eval can reach only its fakes.
+  // No `outbound`, no SQL source and none of the servers admins added: an eval can reach only its fakes.
   return createHarness({
     agent,
     model,
     store: options.store,
-    sql,
     ...(fakes.services ? { services: fakes.services } : {}),
     secrets: fakes.secrets ?? {},
     now,
   });
 }
 
-/** The prompt and tools that a try with these options would use, and the toolkits that do not load. Calls no model. */
+/** The prompt and tools that a try with these options would use, and what is wrong with them. Calls no model. */
 export async function describeSetup(options: Pick<EvalTryOptions, "agent" | "suite" | "store" | "saved">): Promise<{ prompt: string; triggerPrompt: string | null; tools: Tool[]; errors: string[] }> {
   const model: ModelClient = {
     id: "none",
@@ -131,16 +85,18 @@ export async function describeSetup(options: Pick<EvalTryOptions, "agent" | "sui
       throw new Error("no model is called here");
     },
   };
-  const harness = await openHarness(options, model, options.suite.fakes?.() ?? {}, testSource({}, undefined), Date.now());
+  const fakes = options.suite.fakes?.() ?? {};
+  const faked = withFakeTools(options.agent, fakes.tools ?? {}, () => {});
+  const harness = await openHarness({ ...options, agent: faked.agent }, model, fakes, Date.now());
   const trigger = evalTrigger(options.agent);
   const all = await harness.runtime.tools();
   const tools = trigger ? all.filter((tool) => trigger.tools.includes(tool.name)) : all;
-  const failed = (await harness.audit()).filter((row) => row.kind === "error");
+  const failed = (await harness.audit()).filter((row) => row.kind === "error").map((row) => `toolkit ${String(row.data.toolkit)}: ${String(row.data.error)}`);
   return {
     prompt: await harness.runtime.prompt.current(),
     triggerPrompt: trigger ? await harness.runtime.triggers.prompt(trigger.key).current() : null,
     tools,
-    errors: failed.map((row) => `${String(row.data.toolkit)}: ${String(row.data.error)}`),
+    errors: failed.length ? failed : faked.problems(),
   };
 }
 
@@ -168,8 +124,8 @@ function toolCallsOf(rows: Awaited<ReturnType<Harness["audit"]>>): EvalToolCall[
 }
 
 /**
- * Asks one question on a fresh harness and checks the answer. It never throws. A failure of the model, the database,
- * a toolkit or a check is an `error`, whatever the agent answered: it does not say whether the agent is right.
+ * Asks one question on a fresh harness and checks the answer. It never throws. A failure of the model, a
+ * toolkit or a check, or a tool call that its fake could not answer, is an `error`, whatever the agent answered: it does not say whether the agent is right.
  */
 export async function runEvalTry(options: EvalTryOptions): Promise<EvalTryResult> {
   const { agent, suite, evalCase, expected } = options;
@@ -199,6 +155,8 @@ export async function runEvalTry(options: EvalTryOptions): Promise<EvalTryResult
     ...(options.model.provider ? { provider: options.model.provider } : {}),
     async complete(request) {
       assertOpen();
+      // The try is already an error: going on would only cost money.
+      if (broken) throw broken;
       try {
         assertExpected(request);
       } catch (error) {
@@ -217,8 +175,7 @@ export async function runEvalTry(options: EvalTryOptions): Promise<EvalTryResult
       }
     },
   };
-  const source = testSource(suite.databases ?? {}, options.sql, (error) => fail("database", error));
-  const sql: SqlSource = { names: source.names, connect: async (name) => (assertOpen(), source.connect(name)) };
+  let broken: Error | undefined;
 
   let answer: string | null = null;
   let toolCalls: EvalToolCall[] = [];
@@ -226,7 +183,11 @@ export async function runEvalTry(options: EvalTryOptions): Promise<EvalTryResult
 
   async function ask(): Promise<void> {
     const fakes = suite.fakes?.() ?? {};
-    const harness = await openHarness({ ...options, store: whileOpen(options.store, assertOpen) }, model, fakes, sql, startedAt);
+    const faked = withFakeTools(agent, fakes.tools ?? {}, (error) => {
+      broken = error;
+      fail("tool", error);
+    });
+    const harness = await openHarness({ ...options, agent: faked.agent, store: whileOpen(options.store, assertOpen) }, model, fakes, startedAt);
     await harness.start();
     const question = await harness.say(evalCase.question, { as: harness.staff });
     const text = harness
