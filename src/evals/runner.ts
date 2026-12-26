@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { redactKeys } from "../models/provider-message.js";
-import type { KeyValue, SqlSource, SqlStore } from "../ports.js";
+import type { KeyValue, SqlStore } from "../ports.js";
 import type { Agent, AgentLimits, Approval } from "../runtime/define.js";
 import { parseInput } from "../runtime/input.js";
 import type { ModelService, ModelView } from "../runtime/model-service.js";
@@ -12,7 +12,7 @@ import type { AgentStore, EvalRunRow } from "../store-sql/index.js";
 import { SDK_VERSION } from "../version.js";
 import { summarize } from "./status.js";
 import { DEFAULT_EVAL_RUNS_PER_DAY, DEFAULT_EVAL_TRY_TIMEOUT_MS, triesOf, type EvalSuite } from "./suite.js";
-import { describeSetup, evalTrigger, runEvalTry, testSource, type EvalTryResult, type SavedSetup } from "./try.js";
+import { describeSetup, evalTrigger, runEvalTry, type EvalTryResult, type SavedSetup } from "./try.js";
 
 const DAY = 24 * 3600_000;
 const ACTIVE = "active";
@@ -48,7 +48,6 @@ export interface EvalSnapshot {
   tools: { name: string; description: string; approval: Approval; inputSchema: JsonSchema }[];
   limits: Required<AgentLimits>;
   cases: EvalCaseInfo[];
-  databases: Record<string, string>;
   versions: Record<string, string>;
 }
 
@@ -94,10 +93,6 @@ export interface EvalRunnerDeps {
   model: Pick<ModelService, "get" | "client">;
   /** The agent's own store, where runs are saved and the live prompt and tool settings are read. */
   store: AgentStore;
-  /** The test databases only. */
-  sql: SqlSource;
-  /** The names of the live SqlSources; each needs a test database. */
-  liveSources: string[];
   host: EvalHost;
   clock: { now(): number };
   versions?: Record<string, string>;
@@ -150,25 +145,11 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
   const { state } = host;
   const log = deps.log ?? (() => {});
   const redact = deps.redact ?? redactKeys;
-  const databases = suite.databases ?? {};
   let starting = false;
   let busy = false;
 
   const active = () => state.get<ActiveRun>(ACTIVE);
   const save = (run: ActiveRun) => state.put(ACTIVE, run);
-
-  async function checkDatabases(): Promise<void> {
-    const missing = deps.liveSources.filter((name) => !Object.hasOwn(databases, name));
-    if (missing.length) throw new ScheduleError("check_failed", `the evals have no test database for ${missing.join(", ")}`);
-    const source = testSource(databases, deps.sql);
-    for (const name of source.names()) {
-      try {
-        await (await source.connect(name)).release();
-      } catch (error) {
-        throw new ScheduleError("check_failed", redact(error instanceof Error ? error.message : String(error)));
-      }
-    }
-  }
 
   /** Ends runs that the store still calls running but that this runner no longer has, such as after its state was lost. */
   async function reconcile(activeId: string | undefined): Promise<void> {
@@ -203,14 +184,13 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
     const option = modelOptions(suite, live).find((m) => (wanted ? m.provider === wanted.provider && m.model === wanted.model : m.live));
     if (!option) throw new ScheduleError("invalid", "the request is not valid", { model: "not one of the models the evals may use" });
     if (!option.connected) throw new ScheduleError("invalid", "the request is not valid", { model: `${option.provider} has no API key` });
-    await checkDatabases();
 
     const prompt = typeof agent.prompt === "string" ? undefined : await store.latestPrompt();
     const trigger = evalTrigger(agent);
     const triggerPrompt = trigger && typeof trigger.prompt !== "string" ? await store.latestPrompt(trigger.key) : undefined;
     const saved: SavedSetup = { prompt: prompt?.text ?? null, triggerPrompt: triggerPrompt?.text ?? null, tools: await store.latestToolSettings() };
     const setup = await describeSetup({ agent, suite, store: host.tryStore(), saved });
-    if (setup.errors.length) throw new ScheduleError("check_failed", redact(`a toolkit did not load: ${setup.errors.join("; ")}`));
+    if (setup.errors.length) throw new ScheduleError("check_failed", redact(setup.errors.join("; ")));
 
     const cases = caseInfo(suite);
     const { live: isLive, provider, model, effort } = option;
@@ -229,7 +209,6 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
           resultBytes: agent.policy.limits.resultBytes ?? DEFAULT_RESULT_LIMITS.bytes,
         },
         cases,
-        databases,
         versions: { ...suite.versions, ...deps.versions, sdk: SDK_VERSION },
       },
       saved,
@@ -282,7 +261,6 @@ export function createEvalRunner(deps: EvalRunnerDeps): EvalRunner {
         suite,
         evalCase,
         model,
-        sql: deps.sql,
         store: host.tryStore(),
         saved: run.saved,
         expected: { prompt: snapshot.prompt.text, triggerPrompt: snapshot.trigger?.prompt.text ?? null, tools: snapshot.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) },

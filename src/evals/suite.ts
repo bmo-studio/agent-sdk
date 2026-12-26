@@ -1,11 +1,26 @@
 import type { Services } from "../ports.js";
+import type { Tool } from "../runtime/define.js";
 import type { Harness } from "../testing/harness.js";
+
+/**
+ * What a tool answers in an eval. A function answers a tool the agent has: it gets the checked input and returns
+ * what the tool would. It throws a `ToolFailure` to make the tool fail. Any other error, or undefined for no answer, makes the
+ * try an error. A whole tool, from `defineTool`,
+ * is for one the agent has only outside its code, such as from an MCP server that an admin added.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- a record of tools cannot say what input each one takes
+export type FakeTool = ((input: any) => unknown) | Tool;
+
+/** Thrown by a fake where the real tool would fail. The agent sees the message and has to handle it. */
+export class ToolFailure extends Error {}
 
 /** What stands in for the outside world in one try. Checks can read it, for example to count the calls it got. */
 export interface EvalFakes {
-  /** Every private service the agent uses, such as an MCP server. A service missing here cannot be reached. */
+  /** By tool name. No tool runs its own code: a call without an answer here makes the try an error. */
+  tools?: Record<string, FakeTool>;
+  /** For toolkits that ask a private service which tools they have. */
   services?: Services;
-  /** Made-up values for the secrets the tools read. The real ones never reach an eval. */
+  /** Made-up values for the secrets those toolkits read. The real ones never reach an eval. */
   secrets?: Record<string, string>;
 }
 
@@ -46,11 +61,6 @@ export interface EvalSuite<Fakes extends EvalFakes = EvalFakes> {
   tries?: number;
   /** The models people may choose besides the live one. */
   models?: EvalModel[];
-  /**
-   * The test database of each SqlSource, as source name -> the name `current_database()` must return. Every
-   * connection is checked, so a wrong binding cannot reach the live data.
-   */
-  databases?: Record<string, string>;
   /** Builds fresh stand-ins for every try. */
   fakes?(): Fakes;
   /** Runs that may start in any 24 hours. Default 10. */
@@ -92,7 +102,6 @@ export function defineEvals<Fakes extends EvalFakes = EvalFakes>(suite: EvalSuit
   count(suite.runsPerDay, "runsPerDay", 1000);
   count(suite.tryTimeoutMs, "tryTimeoutMs", MAX_TRY_TIMEOUT_MS);
   for (const name of duplicates((suite.models ?? []).map((m) => `${m.provider}/${m.model}`))) problems.push(`model ${name} is listed twice`);
-  for (const [source, database] of Object.entries(suite.databases ?? {})) if (!database.trim()) problems.push(`databases.${source} is empty`);
   if (problems.length) throw new Error(`defineEvals: ${problems.join("; ")}`);
   return suite;
 }

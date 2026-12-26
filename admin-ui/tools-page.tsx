@@ -4,8 +4,6 @@ import { formatTime } from "./format.js";
 import { Confirm, fontFor, Icon, Inputs, messageOf, Page, Panel, Problem, useLoad, type Loaded } from "./ui.js";
 
 export const toolLink = (name: string) => `#/tools/${encodeURIComponent(name)}`;
-/** A server in code may have the name of one added in the UI, so its page has an id of its own. */
-export const codeServerLink = (name: string) => `#/mcp/${encodeURIComponent(`code:${name}`)}`;
 export const calledText = (approval: ToolView["approval"]) => (approval === "confirm" ? "Asks first" : "Runs at once");
 const isChanged = (tool: ToolView) => tool.saved.enabled !== null || tool.saved.approval !== null || tool.saved.description !== null;
 
@@ -37,8 +35,8 @@ const Losing = ({ names, when }: { names: string[]; when: string }) =>
   );
 
 /** Why a schedule's runs do not get a tool; undefined when they do. */
-export function missingFor(source: string, name: string, tools: ToolsView | undefined): string | undefined {
-  if (!tools) return undefined;
+export function missingFor(source: string, name: string, tools: ToolsView | undefined, usable: string[]): string | undefined {
+  if (!tools || usable.includes(name)) return undefined;
   const tool = tools.tools.find((t) => t.name === name);
   if (!tool) return tools.errors.length ? "Did not load, runs without it" : "Not available, runs without it";
   if (!tool.enabled) return "Off, runs without it";
@@ -57,8 +55,7 @@ export function ToolsPage({ api, notify }: Props) {
   const [removing, setRemoving] = useState<string>();
   const data = tools.data;
   const term = search.trim().toLowerCase();
-  // The tools of MCP servers are listed with their server.
-  const internal = data?.tools.filter((t) => t.mcpServer === null) ?? [];
+  const internal = data?.tools ?? [];
   const shown = internal.filter((t) => t.name.toLowerCase().includes(term) || t.description.toLowerCase().includes(term));
   const unused = data?.unused.find((u) => u.name === removing);
   return (
@@ -231,7 +228,7 @@ export function ToolPage({ api, notify, name }: Props & { name: string }) {
   }, [Boolean(draft)]);
 
   const t = tools.data?.tools.find((tool) => tool.name === name);
-  const parent = t?.mcpServer ? { title: t.mcpServer, href: codeServerLink(t.mcpServer) } : { title: "Tools", href: "#/tools" };
+  const parent = { title: "Tools", href: "#/tools" };
   if (!t) {
     return (
       <Page title={name} code parent={parent}>

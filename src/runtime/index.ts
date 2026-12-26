@@ -10,6 +10,7 @@ export * from "./schedule-service.js";
 export * from "./define.js";
 export * from "./host.js";
 export * from "./jobs.js";
+export * from "./memory.js";
 export * from "./runtime.js";
 export * from "./schedules.js";
 export * from "./text.js";

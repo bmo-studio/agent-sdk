@@ -29,6 +29,8 @@ export function formatTime(iso: string | null, timeZone?: string | null): string
   }).format(new Date(iso));
 }
 
+export const formatDay = (iso: string): string => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(new Date(iso));
+
 /** Without the weekday and year, for places that show many times. */
 export function formatShort(iso: string): string {
   return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));

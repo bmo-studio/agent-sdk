@@ -88,7 +88,7 @@ function RunDialog({ api, options, last, onClose, onStarted }: { api: Api; optio
         </fieldset>
         <div class="words muted">
           <p>
-            The agent is asked {count(options.tries, "question")} on test data, with the prompt and tools people get now. It keeps its own model, and nothing is posted in a channel.
+            The agent is asked {count(options.tries, "question")}, with the prompt and tools people get now. Its tools give made-up answers, it keeps its own model, and nothing is posted in a channel.
           </p>
           <p>
             This uses paid tokens.{" "}
@@ -263,7 +263,7 @@ export function EvalsPage({ api, evals }: Props) {
   return (
     <Page
       title="Evals"
-      hint={`${count(options.cases.length, "case")} asked on test data, ${each.size === 1 ? `${count([...each][0]!, "try", "tries")} each` : `${count(options.tries, "try", "tries")} in all`}. A case passes only when every try passes.`}
+      hint={`${count(options.cases.length, "case")} asked, with made-up tool answers, ${each.size === 1 ? `${count([...each][0]!, "try", "tries")} each` : `${count(options.tries, "try", "tries")} in all`}. A case passes only when every try passes.`}
       actions={<RunButton api={api} evals={evals} last={finished[0]} primary />}
     >
       {(evals.error ?? runs.error) && <Problem>{evals.error ?? runs.error}</Problem>}
@@ -415,7 +415,7 @@ function Case({ view, checks, before }: { view: EvalCaseView; checks: { name: st
 }
 
 function Setup({ run }: { run: EvalRunDetail }) {
-  const { model, prompt, trigger, tools, limits, databases, versions, cases } = run.snapshot;
+  const { model, prompt, trigger, tools, limits, versions, cases } = run.snapshot;
   const tries = [...new Set(cases.map((c) => c.tries))];
   return (
     <Panel title="Setup" hint="Saved when the run started. Later changes to the agent do not alter it.">
@@ -438,11 +438,6 @@ function Setup({ run }: { run: EvalRunDetail }) {
           {count(limits.steps, "model call")}, {count(limits.maxTokens, "token")}
         </Fact>
         <Fact label="Tries">{tries.length === 1 ? `${tries[0]} for each case` : `${count(totalOf(run.tries), "try", "tries")} in all`}</Fact>
-        {Object.keys(databases).length > 0 && (
-          <Fact label="Test databases">
-            <span class="code">{Object.values(databases).join(", ")}</span>
-          </Fact>
-        )}
         <Fact label="Started by">{run.startedBy}</Fact>
         <Fact label="Code versions">
           {Object.entries(versions).map(([name, version]) => (

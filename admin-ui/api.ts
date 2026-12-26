@@ -3,13 +3,14 @@ import type { EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalTry
 import type { McpServerJson, McpServersJson } from "../src/runtime/mcp-config.js";
 import type { McpInput, McpPreview, McpServerView, McpView } from "../src/runtime/mcp-service.js";
 import type { ModelInput, ModelOptionsView, ModelVersionView, ModelView } from "../src/runtime/model-service.js";
+import type { MemoryView, NoteView } from "../src/runtime/memory.js";
 import type { PromptVersionView, PromptView } from "../src/runtime/prompt-service.js";
 import type { AgentInfo, CodeScheduleUpdate, ScheduleInput, ScheduleRunView, ScheduleUpdate, ScheduleView } from "../src/runtime/schedule-service.js";
 import type { ConnectionState, HostRole, RuntimeView } from "../src/runtime/host.js";
 import type { ToolInput, ToolsView, ToolVersionView, ToolView } from "../src/runtime/tool-service.js";
 import type { TriggerRunView, TriggerView } from "../src/runtime/trigger-service.js";
 
-export type { AgentInfo, ConnectionState, EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalTryView, HostRole, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView, TriggerRunView, TriggerView };
+export type { AgentInfo, ConnectionState, EvalCaseView, EvalOptionsView, EvalRunDetail, EvalRunView, EvalTryView, HostRole, McpPreview, McpServerJson, McpServersJson, McpServerView, McpView, ModelInput, ModelOptionsView, ModelVersionView, ModelView, NoteView, PromptVersionView, PromptView, RuntimeView, ScheduleRunView, ScheduleView, ToolsView, ToolVersionView, ToolView, TriggerRunView, TriggerView };
 
 const TOKEN_KEY = "agent-admin-token";
 
@@ -128,6 +129,10 @@ export function createApi(token: string, onUnauthorized: () => void) {
     evalRun: (id: string) => call<EvalRunDetail>("GET", `/evals/runs/${encodeURIComponent(id)}`),
     startEval: (model?: { provider: string; model: string }) => call<EvalRunDetail>("POST", "/evals/runs", model ? { model } : {}),
     run: (id: string) => call<unknown>("POST", `${at(id)}/run`),
+    memory: () => call<MemoryView>("GET", "/memory"),
+    addNote: (text: string) => call<NoteView>("POST", "/memory", { text }),
+    editNote: (id: string, text: string, version: number) => call<NoteView>("PATCH", `/memory/${encodeURIComponent(id)}`, { text, version }),
+    deleteNote: (id: string) => call<void>("DELETE", `/memory/${encodeURIComponent(id)}`),
     triggers: async () => (await call<{ triggers: TriggerView[] }>("GET", "/triggers")).triggers,
     trigger: (key: string) => call<TriggerView>("GET", triggerAt(key)),
     triggerRuns: async (key: string) => (await call<{ runs: TriggerRunView[] }>("GET", `${triggerAt(key)}/runs?limit=50`)).runs,

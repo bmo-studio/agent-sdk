@@ -16,8 +16,6 @@ export interface EvalOptionsView {
   tries: number;
   /** The live model first. A run may use only these. */
   models: EvalModelOption[];
-  /** The test database of each source. */
-  databases: Record<string, string>;
   /** The run in progress. */
   runningId: string | null;
   /** Runs allowed in any 24 hours, and how many of them are left now. */
@@ -142,7 +140,6 @@ export function createEvalService({ suite, store, model, runner, clock, problem 
         cases,
         tries: cases.reduce((sum, c) => sum + c.tries, 0),
         models: modelOptions(suite, live),
-        databases: suite.databases ?? {},
         runningId,
         runsPerDay: runsPerDay(suite),
         runsLeft: Math.max(0, runsPerDay(suite) - recent),

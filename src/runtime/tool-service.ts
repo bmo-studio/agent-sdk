@@ -28,7 +28,7 @@ export type ToolInput = z.input<typeof toolInput>;
 
 /** The tools the agent's code defines, as they loaded. */
 export interface ToolCatalog {
-  tools: { tool: Tool; toolkit: string | null; mcpServer: string | null }[];
+  tools: { tool: Tool; toolkit: string | null }[];
   errors: ToolkitError[];
 }
 
@@ -44,7 +44,6 @@ export interface ResolvedTool {
   code: Tool;
   enabled: boolean;
   toolkit: string | null;
-  mcpServer: string | null;
   builtIn: boolean;
   saved: ToolSettingsVersion | undefined;
 }
@@ -66,8 +65,6 @@ export interface ToolView {
   inputSchema: JsonSchema;
   /** The toolkit it came from; null for a tool the agent's code lists itself. */
   toolkit: string | null;
-  /** The MCP server in code that it came from. */
-  mcpServer: string | null;
   /** One of the SDK's own tools, such as `schedule_create`. */
   builtIn: boolean;
   usedBy: {
@@ -144,14 +141,14 @@ export function createToolService(deps: ToolServiceDeps): ToolService {
     await store.migrate();
     const [catalog, versions] = await Promise.all([deps.catalog(), store.latestToolSettings()]);
     const saved = new Map(versions.map((version) => [version.tool, version]));
-    const one = (code: Tool, toolkit: string | null, mcpServer: string | null, builtIn: boolean): ResolvedTool => {
+    const one = (code: Tool, toolkit: string | null, builtIn: boolean): ResolvedTool => {
       const settings = saved.get(code.name);
-      return { tool: withSettings(code, settings), code, enabled: settings?.enabled !== false, toolkit, mcpServer, builtIn, saved: settings };
+      return { tool: withSettings(code, settings), code, enabled: settings?.enabled !== false, toolkit, builtIn, saved: settings };
     };
-    const own = catalog.tools.map(({ tool, toolkit, mcpServer }) => one(tool, toolkit, mcpServer, false));
+    const own = catalog.tools.map(({ tool, toolkit }) => one(tool, toolkit, false));
     const taken = new Set(own.map(({ code }) => code.name));
     const builtIn = deps.builtIn(new Set(own.filter((t) => t.enabled).map(({ code }) => code.name)));
-    const tools = [...own, ...builtIn.filter((tool) => !taken.has(tool.name)).map((tool) => one(tool, null, null, true))];
+    const tools = [...own, ...builtIn.filter((tool) => !taken.has(tool.name)).map((tool) => one(tool, null, true))];
     return { tools, saved, errors: catalog.errors };
   }
 
@@ -160,7 +157,7 @@ export function createToolService(deps: ToolServiceDeps): ToolService {
     const [schedules, prompt] = await Promise.all([store.allSchedules(), deps.prompt()]);
     const names = new Set(tools.map(({ code }) => code.name));
     return {
-      tools: tools.map(({ tool, code, enabled, toolkit, mcpServer, builtIn, saved: settings }) => ({
+      tools: tools.map(({ tool, code, enabled, toolkit, builtIn, saved: settings }) => ({
         name: code.name,
         description: tool.description,
         codeDescription: code.description,
@@ -173,7 +170,6 @@ export function createToolService(deps: ToolServiceDeps): ToolService {
         updatedBy: settings?.createdBy ?? null,
         inputSchema: code.inputSchema,
         toolkit,
-        mcpServer,
         builtIn,
         usedBy: {
           schedules: schedules.filter((s) => s.tools.includes(code.name)).map(({ id, name, source }) => ({ id, name, source })),

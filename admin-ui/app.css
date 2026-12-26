@@ -443,6 +443,9 @@ progress::-moz-progress-bar {
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
 }
+.panel-head > div:first-child {
+  flex: 1 1 260px;
+}
 .panel-head .hint {
   margin: 4px 0 0;
 }
@@ -1022,6 +1025,53 @@ button.provider[aria-pressed="true"],
 .changes li > * {
   flex: 1 1 200px;
   overflow-wrap: anywhere;
+}
+.notes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.notes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.notes li + li {
+  border-top: 1px solid var(--line);
+}
+.notes li > div:first-child {
+  flex: 1 1 320px;
+}
+.notes p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.source summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: var(--muted);
+  list-style: none;
+}
+.source summary::-webkit-details-marker {
+  display: none;
+}
+.source[open] summary .icon {
+  transform: rotate(90deg);
+}
+.excerpt {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
 }
 .sign-in {
   max-width: 440px;
