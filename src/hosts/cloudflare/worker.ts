@@ -16,7 +16,6 @@ import { createModelService, type ModelService } from "../../runtime/model-servi
 import { ScheduleError, type ScheduleErrorCode } from "../../runtime/schedule-service.js";
 import { AgentStore } from "../../store-sql/index.js";
 import { createRuntime, type Runtime } from "../../runtime/runtime.js";
-import { pgSource } from "../shared/pg.js";
 import { bindingServices, d1Store, durableKeyValue, emptyDurableObjectStore } from "./adapters.js";
 import { boundedRequest } from "./body.js";
 import { evalConfig, hostConfig, type CloudflareBindings, type HostConfig } from "./config.js";
@@ -173,7 +172,6 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
       store: d1Store(config.db),
       queue: { enqueue: async (job) => void (await config.queue.send(job)) },
       clock: { now: () => Date.now() },
-      sql: pgSource(config.sources),
       services: bindingServices(config.services),
       secrets: config.secrets,
       outbound: httpsOutbound((request) => fetch(request)),
@@ -281,7 +279,7 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
 
   /**
    * Hosts the eval runner: one try per alarm, apart from the staff's queue. It is given the suite's fakes,
-   * never the live SQL sources, services, tool secrets or chat.
+   * never the live services, tool secrets or chat.
    */
   class Evals extends DurableObject {
     private readonly runner: EvalRunner | undefined;

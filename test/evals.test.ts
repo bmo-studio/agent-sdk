@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createAdminApi, defineAgent, defineTool, sqlReadonly, z, type Agent, type Toolkit } from "../src/index.js";
+import { createAdminApi, defineAgent, defineTool, z, type Agent, type Toolkit } from "../src/index.js";
 import { createEvalRunner, createEvalService, defineEvals, runEvalSuite, ToolFailure, type EvalRunDetail, type EvalFakes, type EvalRunner, type EvalSuite, type FakeTool } from "../src/evals/index.js";
 import { SDK_VERSION } from "../src/version.js";
 import type { ModelClient, ModelRequest, ModelResponse, SwitchableModel } from "../src/models/types.js";
@@ -20,11 +20,21 @@ const saveNote = defineTool({
   run: async (ctx, input) => (await ctx.services.fetch("notes", new Request("http://notes/", { method: "POST", body: input.text }))).json(),
 });
 
+const query = defineTool({
+  name: "query",
+  description: "Runs one SQL query.",
+  input: z.object({ sql: z.string() }),
+  approval: "auto",
+  run: async () => {
+    throw new Error("no database in this test");
+  },
+});
+
 const agent = defineAgent({
   name: "pm",
   prompt: { default: "You are PM." },
   access: { workspace: "100000000000000001", channels: ["100000000000000002"] },
-  tools: [sqlReadonly({ name: "query", source: "app" }), saveNote],
+  tools: [query, saveNote],
   policy: { limits: { steps: 4, questionsPerHour: 5, maxTokens: 10_000 } },
   audit: { retentionDays: 30 },
 });

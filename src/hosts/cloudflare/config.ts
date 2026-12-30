@@ -9,8 +9,6 @@ export interface CloudflareBindings {
   queue?: string;
   /** Durable Object namespace of the gateway ("GATEWAY"). */
   gateway?: string;
-  /** SqlSource name -> Hyperdrive binding name. */
-  sources?: Record<string, string>;
   /** Services name -> service binding or Durable Object (Container) namespace binding name. */
   services?: Record<string, string>;
   /** Secrets that tools may read, by name. Nothing else of the environment reaches a tool. */
@@ -50,7 +48,6 @@ export interface HostConfig {
   db: D1Database;
   queue: Queue<Job>;
   gateway: DurableObjectNamespace;
-  sources: Record<string, string>;
   services: Record<string, ServiceBinding>;
   secrets: Secrets;
 }
@@ -71,10 +68,6 @@ export const bindingNames = (names: CloudflareBindings) => ({
 export function hostConfig(env: unknown, names: CloudflareBindings = {}): HostConfig {
   const e = env as Record<string, unknown>;
   const own = bindingNames(names);
-  const sources: Record<string, string> = {};
-  for (const [name, bindingName] of Object.entries(names.sources ?? {})) {
-    sources[name] = binding<Hyperdrive>(e, bindingName, "Hyperdrive").connectionString;
-  }
   const services: Record<string, ServiceBinding> = {};
   for (const [name, bindingName] of Object.entries(names.services ?? {})) services[name] = binding<ServiceBinding>(e, bindingName, "service");
   const secrets: Record<string, string> = {};
@@ -85,7 +78,6 @@ export function hostConfig(env: unknown, names: CloudflareBindings = {}): HostCo
     db: binding<D1Database>(e, own.db, "D1"),
     queue: binding<Queue<Job>>(e, own.queue, "queue"),
     gateway: binding<DurableObjectNamespace>(e, own.gateway, "Durable Object"),
-    sources,
     services,
     secrets: secretsFrom(secrets),
   };

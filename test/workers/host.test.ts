@@ -95,16 +95,15 @@ describe("the Cloudflare host", () => {
     expect(serverSocket).toBeUndefined();
   });
 
-  it("names its sources and services, never their addresses, and maps the gateway's state", () => {
-    const bindings = { db: "STORE", sources: { app: "APP_DB" }, services: { gitea: "GITEA_MCP", other: "OTHER" }, secrets: ["API_KEY"] };
+  it("names its services, never their addresses, and maps the gateway's state", () => {
+    const bindings = { db: "STORE", services: { gitea: "GITEA_MCP", other: "OTHER" }, secrets: ["API_KEY"] };
     const config = hostConfig(
-      { STORE: {}, JOBS: {}, GATEWAY: {}, APP_DB: { connectionString: "postgres://u:hidden@db" }, GITEA_MCP: { idFromName: () => "" }, OTHER: {}, API_KEY: "hidden" },
+      { STORE: {}, JOBS: {}, GATEWAY: {}, GITEA_MCP: { idFromName: () => "" }, OTHER: {}, API_KEY: "hidden" },
       bindings,
     );
     const components = cloudflareComponents(config, bindings);
     expect(components).toContainEqual({ role: "store", provider: "D1", binding: "STORE" });
     expect(components.slice(4)).toEqual([
-      { role: "source", provider: "Hyperdrive", name: "app", binding: "APP_DB" },
       { role: "service", provider: "Container", name: "gitea", binding: "GITEA_MCP" },
       { role: "service", provider: "Service binding", name: "other", binding: "OTHER" },
     ]);

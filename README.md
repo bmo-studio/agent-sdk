@@ -11,21 +11,21 @@ through a small interface, and the package ships one implementation of each:
 | --- | --- | --- | --- |
 | Channel | `Channel` (inbound session or webhook + `ChatApi`) | Discord, over the gateway WebSocket; Zalo, by webhook | `@bmo-studio/agent-sdk/channels/discord`, `@bmo-studio/agent-sdk/channels/zalo` |
 | Model | `ModelClient` | Claude, OpenAI | `@bmo-studio/agent-sdk/models/claude`, `@bmo-studio/agent-sdk/models/openai` |
-| Host (runtime) | the nine ports in `ports.ts` | Cloudflare Workers | `@bmo-studio/agent-sdk/hosts/cloudflare` |
+| Host (runtime) | the eight ports in `ports.ts` | Cloudflare Workers | `@bmo-studio/agent-sdk/hosts/cloudflare` |
 
 The core is `@bmo-studio/agent-sdk`; the test kit is `@bmo-studio/agent-sdk/testing`.
 
 ```
 src/
-  ports.ts            the nine ports a host implements
+  ports.ts            the eight ports a host implements
   admin/              the admin UI as served; its source is admin-ui/ at the root
   api/                the management REST API (prompt, memory, triggers, schedules, model, tools, MCP servers), over web-standard Request and Response
   runtime/            defineAgent, defineTool, Channel, the agent loop and its guardrails
   models/             ModelClient, switchableModel, modelFromConfig, models/claude and models/openai
   channels/           channels/discord and channels/zalo
-  hosts/              hosts/cloudflare (and a pg SqlSource shared by hosts)
+  hosts/              hosts/cloudflare
   evals/              defineEvals, the runner and the results the API serves
-  toolkits/           sql-readonly, ga4-report, mcp-client
+  toolkits/           ga4-report, mcp-client
   store-sql/          one SQLite schema for limits, confirmations, schedules, admin settings, jobs and audit
   testing/            fake channel, scripted model, harness, scenario and eval runners
 examples/echo/        a throwaway agent with worker.ts and wrangler.jsonc
@@ -34,7 +34,7 @@ examples/echo/        a throwaway agent with worker.ts and wrangler.jsonc
 ## Define an agent
 
 ```ts
-import { defineAgent, defineTool, ga4Report, sqlReadonly, z } from "@bmo-studio/agent-sdk";
+import { defineAgent, defineTool, ga4Report, z } from "@bmo-studio/agent-sdk";
 
 const releaseNote = defineTool({
   name: "release_note",
@@ -60,7 +60,6 @@ export const agent = defineAgent({
     roles: ["345678901234567890"],
   },
   tools: [
-    sqlReadonly({ name: "query_app_db", source: "app", maxRows: 200, statementTimeoutMs: 10_000 }),
     ga4Report({ name: "analytics", property: "123456789", credentials: "GA4_SERVICE_ACCOUNT" }),
     releaseNote,
   ],
@@ -69,7 +68,7 @@ export const agent = defineAgent({
   },
   schedules: {
     enabled: true,
-    tools: ["query_app_db", "analytics"],
+    tools: ["analytics"],
     timezone: "Asia/Ho_Chi_Minh",
     definitions: [
       {
@@ -78,7 +77,7 @@ export const agent = defineAgent({
         cron: "0 9 * * 1", // Mondays 09:00 in `timezone`
         channel: "234567890123456789",
         prompt: "How many people signed up last week, and how does it compare with the week before?",
-        tools: ["query_app_db"],
+        tools: ["analytics"],
       },
     ],
   },
@@ -86,11 +85,6 @@ export const agent = defineAgent({
 });
 ```
 
-- `sqlReadonly` lets the model write SQL. It accepts one `SELECT`/`WITH`/`VALUES`/`TABLE` statement,
-  runs it in a read-only transaction with a statement timeout, and reads it through a cursor capped at
-  `maxRows + 1`, returning rows plus `truncated`. Hosts send every query with Postgres's extended
-  protocol, which also refuses a second statement. Give the source a role that can only read what the
-  agent may see.
 - `ga4Report` calls the GA4 Data API `runReport`. It signs the service-account JWT (RS256) with Web
   Crypto, caches the token and asks only for `analytics.readonly`. `credentials` names a secret.
 
@@ -113,7 +107,6 @@ const worker = createWorker(agent, {
   channel: discordChannel({ tokenSecret: "DISCORD_BOT_TOKEN" }),
   model: { provider: "claude", effort: "medium" }, // or set the MODEL_* vars; see Models
   bindings: {
-    sources: { app: "APP_DB" },          // SqlSource name -> Hyperdrive binding
     services: { gitea: "GITEA_MCP" },    // Services name -> Container (or service) binding
     secrets: ["GA4_SERVICE_ACCOUNT", "CHANGELOG_TOKEN"], // the only secrets tools can read
   },
@@ -152,7 +145,6 @@ export default { fetch: worker.fetch, queue: worker.queue, scheduled: worker.sch
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway", "GiteaMcp"] }],
-  "hyperdrive": [{ "binding": "APP_DB", "id": "<hyperdrive-id>" }],
   "containers": [{ "class_name": "GiteaMcp", "image": "docker.gitea.com/gitea-mcp-server:latest", "max_instances": 1 }],
   "triggers": { "crons": ["* * * * *"] }
 }
@@ -174,7 +166,7 @@ get only `bindings.secrets`. The model's API key is not one of them: enter it on
 - **Cron** (every minute) keeps the gateway connected, starts due schedules, expires confirmations and
   purges audit rows older than `retentionDays`.
 - **D1** is the `SqlStore` (`wrangler d1 migrations apply`; the runtime also applies the schema on
-  first use). **Hyperdrive** connections are opened with `pg`. **Containers** run MCP servers through
+  first use). **Containers** run MCP servers through
   `McpContainer`, with internet off except `allowedHosts` and no route other than the binding. The Worker must
   export `ContainerProxy` (re-exported from `hosts/cloudflare`): `allowedHosts` routes the container's outbound
   traffic through it, and without it every container start fails.
@@ -360,7 +352,7 @@ triggers: [
     name: "Discord messages",
     on: "message", // someone mentions the agent, replies to it or writes in one of its threads
     prompt: { default: "Answer the question. File an issue when the message asks for one." },
-    tools: ["query_app_db", "create_issue"], // the only tools these runs get
+    tools: ["analytics", "create_issue"], // the only tools these runs get
   },
 ],
 ```
@@ -642,7 +634,6 @@ The suite, the runner and the API are the same on every host. A host only keeps 
 const worker = createWorker(agent, {
   channel,
   evals,
-  bindings: { sources: { app: "APP_DB" } },
 });
 export class Evals extends worker.Evals {}
 ```
@@ -714,8 +705,8 @@ the same rules and saves nothing. It tests the code's prompt unless `saved` is g
   them. A channel whose events come by webhook has `webhook()` instead: its `handle(request)`
   gets every POST to `/channels/<name>`, so it must check the platform's secret or signature first. Use the
   platform's own ids; the runtime adds and removes the prefix of a further platform.
-- **Host:** implement the nine ports and call `createRuntime(agent, deps)`; run `runtime.handle(job)`
-  for each job and `runtime.tick()` on a schedule. A Node host would reuse `pgSource` and the
+- **Host:** implement the eight ports and call `createRuntime(agent, deps)`; run `runtime.handle(job)`
+  for each job and `runtime.tick()` on a schedule. A Node host would reuse the
   SQLite store used by the tests. Pass `host` (a `Host`: kind, label, channels with their `status()`, components and `lastTickAt()`) to show where the
   agent runs on the Runtime page. A process cannot tell that it is on a VPS, so take the `label` from its configuration.
   Component names and bindings are served to whoever holds the admin token: put no secret, address or account id in
@@ -744,11 +735,10 @@ Always on; nothing in `defineAgent` turns them off.
 
 ## Ports
 
-`src/ports.ts` defines `ChatConnection`, `JobQueue`, `SqlStore`, `Scheduler`, `SqlSource`, `Services`,
+`src/ports.ts` defines `ChatConnection`, `JobQueue`, `SqlStore`, `Scheduler`, `Services`,
 `Outbound` (optional; `httpsOutbound` builds one from a host's `fetch`, and without it no remote MCP server can be reached),
 `Secrets` and `Tracer` (optional; `noopTracer` by default). A host builds one typed config object;
-nothing else reads the environment. Code outside `src/hosts/` uses only web-standard APIs, `pg`
-(through the `SqlSource` port) and model SDKs: `tsconfig.core.json` has no Node or Workers types, so a
+nothing else reads the environment. Code outside `src/hosts/` uses only web-standard APIs and model SDKs: `tsconfig.core.json` has no Node or Workers types, so a
 stray `node:` or `cloudflare:` import fails `npm run typecheck`, and ESLint rejects it too.
 
 ## Testing
@@ -756,8 +746,8 @@ stray `node:` or `cloudflare:` import fails `npm run typecheck`, and ESLint reje
 ```ts
 import { callTool, createHarness, nodeSqliteStore, reply, scriptedModel } from "@bmo-studio/agent-sdk/testing";
 
-const model = scriptedModel(callTool("query_app_db", { sql: "select 1" }), reply("One."));
-const h = await createHarness({ agent, model, store: nodeSqliteStore(), sql: mySource });
+const model = scriptedModel(callTool("count_orders", { status: "open" }), reply("One."));
+const h = await createHarness({ agent, model, store: nodeSqliteStore() });
 await h.start();
 const question = await h.say("how many?", { as: h.staff });
 expect(h.repliesAfter(question)[0]?.content).toBe("One.");
@@ -775,6 +765,3 @@ npm run typecheck    # portable core, Node side, Workers side
 npm run lint
 npm test             # Node tests, then the host tests inside workerd (@cloudflare/vitest-plugin)
 ```
-
-The `sqlReadonly` tests start a throwaway `postgres:16-alpine` in Docker, or use
-`AGENT_SDK_TEST_PG_URL`; without either they are skipped with a message.

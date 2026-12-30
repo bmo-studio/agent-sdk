@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { JsonSchema } from "../models/types.js";
-import type { Scheduler, Secrets, Services, SqlSource, Tracer } from "../ports.js";
+import type { Scheduler, Secrets, Services, Tracer } from "../ports.js";
 import { platformId } from "./platforms.js";
 import type { EditablePrompt } from "./prompt.js";
 import { CronError, isTimeZone, parseCron, shortestGapMinutes } from "./cron.js";
@@ -22,7 +22,6 @@ export interface ToolContext {
   /** The listed channel the answer's channel is or sits under. */
   homeChannelId?: string;
   scheduled: boolean;
-  sql: SqlSource;
   services: Services;
   secrets: Secrets;
   tracer: Tracer;

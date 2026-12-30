@@ -3,7 +3,7 @@ import type { DiscordMessage, DiscordUser } from "../channels/discord/messages.j
 import { DiscordChat, DiscordRest } from "../channels/discord/rest.js";
 import { DiscordRouter } from "../channels/discord/router.js";
 import type { ModelClient, SwitchableModel } from "../models/types.js";
-import { noopTracer, secretsFrom, type Outbound, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
+import { noopTracer, secretsFrom, type Outbound, type Services, type SqlStore, type Tracer } from "../ports.js";
 import type { WebhookChannel } from "../runtime/channel.js";
 import type { Agent } from "../runtime/define.js";
 import type { Host } from "../runtime/host.js";
@@ -18,7 +18,6 @@ export interface HarnessOptions {
   model: ModelClient | SwitchableModel;
   /** The agent's SQLite store. Node tests can pass `nodeSqliteStore()` from `@bmo-studio/agent-sdk/testing`. */
   store: SqlStore;
-  sql?: SqlSource;
   services?: Services;
   secrets?: Record<string, string>;
   /** Reaches the MCP servers added through the admin API. */
@@ -80,13 +79,6 @@ const emptyServices: Services = {
   },
 };
 
-const emptySql: SqlSource = {
-  names: () => [],
-  connect: async (name) => {
-    throw new Error(`no SQL source ${name} in this harness`);
-  },
-};
-
 /**
  * Runs an agent against a fake Discord: messages go through the real gateway, router, queue job,
  * runtime and store, with a scripted model and a clock the test moves.
@@ -124,7 +116,6 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     store: options.store,
     queue: { enqueue: async (job) => void pending.push(job) },
     clock,
-    sql: options.sql ?? emptySql,
     services: options.services ?? emptyServices,
     secrets: secretsFrom(options.secrets ?? {}),
     ...(options.outbound ? { outbound: options.outbound } : {}),

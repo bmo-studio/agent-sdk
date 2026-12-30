@@ -19,7 +19,6 @@ export function cloudflareComponents(config: HostConfig, bindings: CloudflareBin
     { role: "queue", provider: "Queues", binding: names.queue },
     { role: "store", provider: "D1", binding: names.db },
     { role: "clock", provider: "Cron trigger" },
-    ...Object.entries(bindings.sources ?? {}).map(([name, binding]): HostComponent => ({ role: "source", provider: "Hyperdrive", name, binding })),
     ...Object.entries(bindings.services ?? {}).map(
       ([name, binding]): HostComponent => ({
         role: "service",
