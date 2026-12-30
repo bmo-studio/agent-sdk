@@ -1,39 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { echoAgent } from "../examples/echo/agent.js";
-import { defineAgent, defineTool, z, MAX_INTERRUPTIONS, type ScheduleDefinition, type SqlStore } from "../src/index.js";
-import { callTool, createHarness, lastToolResult, nodeSqliteStore, reply, scriptedModel, type Harness, type ScriptedModel } from "../src/testing/index.js";
+import { defineAgent, defineTool, z, MAX_INTERRUPTIONS, type ScheduleDefinition } from "../src/index.js";
+import { callTool, createHarness, lastToolResult, reply, scriptedModel, type Harness, type ScriptedModel } from "../src/testing/index.js";
+import { mortalStore } from "./support/mortal-store.js";
 
 const CHANNEL = echoAgent.access.channels[0]!;
 const SORRY = "Something went wrong while answering; please try again.";
-
-/** A store that can stop taking calls, as a consumer that died would leave it. */
-function mortalStore() {
-  const sql = nodeSqliteStore();
-  let dies: (statement: string) => boolean = () => false;
-  let dead = false;
-  const guard = (statement: string) => {
-    if (dead || dies(statement)) {
-      dead = true;
-      throw new Error("the consumer died");
-    }
-  };
-  const store: SqlStore = {
-    run: async (statement, params) => (guard(statement), sql.run(statement, params)),
-    all: async (statement, params) => (guard(statement), sql.all(statement, params)),
-    exec: async (statement) => (guard(statement), sql.exec(statement)),
-  };
-  return {
-    store,
-    sql,
-    kill: () => void (dead = true),
-    /** The consumer dies at the first statement that matches. */
-    killAt: (match: (statement: string) => boolean) => void (dies = match),
-    revive() {
-      dead = false;
-      dies = () => false;
-    },
-  };
-}
 
 let ran: Record<string, string[]>;
 const counted = (name: string) =>

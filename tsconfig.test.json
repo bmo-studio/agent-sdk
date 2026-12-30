@@ -2,5 +2,5 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "noEmit": true, "rootDir": ".", "types": ["node"] },
   "include": ["src/**/*.ts", "test/**/*.ts", "*.config.ts"],
-  "exclude": ["src/hosts/cloudflare/**", "test/workers/**", "test/local-run/**"]
+  "exclude": ["src/hosts/cloudflare/**", "test/workers/**", "test/local-run/worker.ts"]
 }
