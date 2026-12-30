@@ -18,7 +18,7 @@ export default tseslint.config(
     rules: {
       "no-restricted-imports": [
         "error",
-        { patterns: [{ group: ["node:*", "cloudflare:*", "@cloudflare/*", "pg", "../hosts/*", "../../hosts/*"], message: "Portable code uses only web-standard APIs and the ports; hosts live in src/hosts." }] },
+        { patterns: [{ group: ["node:*", "cloudflare:*", "@cloudflare/*", "../hosts/*", "../../hosts/*"], message: "Portable code uses only web-standard APIs and the ports; hosts live in src/hosts." }] },
       ],
       "no-console": "error",
     },

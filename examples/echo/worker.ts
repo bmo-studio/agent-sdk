@@ -13,7 +13,6 @@ const worker = createWorker(echoAgent, {
   model: { provider: "claude", effort: "medium" },
   bindings: {
     // Uncomment with the matching wrangler.jsonc sections:
-    // sources: { app: "APP_DB" },
     // services: { gitea: "GITEA_MCP" },
     // secrets: ["GA4_SERVICE_ACCOUNT"],
   },

@@ -1,5 +1,5 @@
 import type { ModelClient, ModelMessage, SwitchableModel, UserPart } from "../models/types.js";
-import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets, type Services, type SqlSource, type SqlStore, type Tracer } from "../ports.js";
+import { noopTracer, type JobQueue, type Outbound, type Scheduler, type Secrets, type Services, type SqlStore, type Tracer } from "../ports.js";
 import { AgentStore, type AuditKind, type Confirmation, type ScheduleRunStatus, type TriggerRunStatus } from "../store-sql/index.js";
 import { ADMIN_CHAT, createChatService, type ChatEvent, type ChatService } from "./chat-service.js";
 import type { ChatApi } from "./chat.js";
@@ -28,7 +28,6 @@ export interface RuntimeDeps {
   store: SqlStore;
   queue: JobQueue;
   clock: Scheduler;
-  sql: SqlSource;
   services: Services;
   secrets: Secrets;
   /** Reaches the MCP servers that admins add; needed only with `mcp` in the agent's definition. */
@@ -254,7 +253,6 @@ export function createRuntime(agent: Agent, deps: RuntimeDeps): Runtime {
       channelId,
       ...(homeChannelId ? { homeChannelId } : {}),
       scheduled,
-      sql: deps.sql,
       services: deps.services,
       secrets: deps.secrets,
       tracer,

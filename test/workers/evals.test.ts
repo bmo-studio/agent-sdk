@@ -83,7 +83,7 @@ describe("the eval Durable Object", () => {
 
 describe("evalConfig", () => {
   it("needs only the runner", () => {
-    expect(evalConfig({ EVALS: {} }, { sources: { app: "APP_DB" } })).toMatchObject({ problem: null });
+    expect(evalConfig({ EVALS: {} }, {})).toMatchObject({ problem: null });
     expect(evalConfig({}, {}).problem).toBe("missing Durable Object binding EVALS");
   });
 

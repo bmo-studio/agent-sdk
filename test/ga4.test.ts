@@ -49,7 +49,6 @@ describe("ga4Report", () => {
       asker: { id: "1", name: "a" },
       channelId: "1",
       scheduled: false,
-      sql: { names: () => [], connect: async () => { throw new Error("no"); } },
       services: { names: () => [], fetch: async () => new Response() },
       secrets: secretsFrom({ GA4_KEY: account.json }),
       tracer: noopTracer,

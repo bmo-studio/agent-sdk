@@ -1,7 +1,7 @@
 import type { Job } from "./runtime/jobs.js";
 
 /**
- * The nine ports a host implements. Everything outside `src/hosts/` talks to the
+ * The eight ports a host implements. Everything outside `src/hosts/` talks to the
  * world only through these and through web-standard APIs.
  */
 
@@ -44,31 +44,6 @@ export interface SqlStore {
 /** The clock behind schedules, expiries, rate limits and audit retention. The host ticks the runtime. */
 export interface Scheduler {
   now(): number;
-}
-
-export interface PgField {
-  name: string;
-}
-
-export interface PgQueryResult {
-  rows: Record<string, unknown>[];
-  fields?: PgField[];
-  rowCount?: number | null;
-}
-
-/**
- * A connected Postgres client, already checked out for one use. `query` must use the extended
- * protocol, which runs exactly one statement per call.
- */
-export interface PgClient {
-  query(text: string, values?: unknown[]): Promise<PgQueryResult>;
-  release(): Promise<void>;
-}
-
-/** Named read-only Postgres connections. */
-export interface SqlSource {
-  connect(name: string): Promise<PgClient>;
-  names(): string[];
 }
 
 /** Fetch to named private services, such as an MCP container. */

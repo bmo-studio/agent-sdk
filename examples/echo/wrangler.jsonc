@@ -4,7 +4,6 @@
   "name": "echo-agent",
   "main": "worker.ts",
   "compatibility_date": "2026-12-01",
-  // pg (for Hyperdrive) needs Node compatibility.
   "compatibility_flags": ["nodejs_compat"],
 
   // The agent's store: rate limits, confirmations, schedules, jobs and audit.
@@ -29,14 +28,10 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway"] }],
 
   // With createWorker's `evals`, also: { "name": "EVALS", "class_name": "Evals" } above,
-  // { "tag": "v2", "new_sqlite_classes": ["Evals"] } in migrations, and a test database for each source (README, "Evals").
+  // { "tag": "v2", "new_sqlite_classes": ["Evals"] } in migrations (README, "Evals").
 
   // Every minute: keep the gateway connected, start due schedules, expire confirmations, purge old audit rows.
   "triggers": { "crons": ["* * * * *"] },
-
-  // Read-only Postgres for sqlReadonly({ source: "app" }), with bindings.sources = { app: "APP_DB" }.
-  // Give the Hyperdrive config a database role that can only SELECT what the agent may see.
-  // "hyperdrive": [{ "binding": "APP_DB", "id": "<hyperdrive-id>" }],
 
   // gitea-mcp in a Container, reachable only through the GITEA_MCP binding (bindings.services = { gitea: "GITEA_MCP" }).
   // Add "GiteaMcp" to the Durable Object bindings and to a migration's new_sqlite_classes.
