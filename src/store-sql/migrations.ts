@@ -1,4 +1,10 @@
-/** One SQLite schema for every agent; each table is namespaced by an `agent` column. */
+/**
+ * One SQLite schema for every agent; each table is namespaced by an `agent` column.
+ *
+ * A statement may run more than once (see `migrate`), so it is either `CREATE ... IF NOT EXISTS` or
+ * `ALTER TABLE ... ADD COLUMN`. A new column is nullable or has a constant default, so code from before it still works.
+ * `wrangler d1 migrations apply` does not forgive a repeated `ADD COLUMN`: apply it before the runtime first runs.
+ */
 export const MIGRATIONS: { id: number; name: string; statements: string[] }[] = [
   {
     id: 1,
@@ -65,8 +71,7 @@ export const MIGRATIONS: { id: number; name: string; statements: string[] }[] = 
   {
     id: 2,
     name: "schedules_v2",
-    // New tables rather than ALTERs, so every statement stays idempotent. A schedule with no options row
-    // is a chat schedule from before this migration.
+    // A schedule with no options row is a chat schedule from before this migration.
     statements: [
       `CREATE TABLE IF NOT EXISTS agent_schedule_options (
   agent TEXT NOT NULL,
@@ -297,6 +302,43 @@ export const MIGRATIONS: { id: number; name: string; statements: string[] }[] = 
   link TEXT,
   excerpt TEXT NOT NULL,
   PRIMARY KEY (agent, id)
+)`,
+    ],
+  },
+  {
+    id: 12,
+    name: "runs",
+    statements: [
+      // A job that can be picked up again: its body and whether it waits. The row goes when the job ends.
+      `CREATE TABLE IF NOT EXISTS agent_job_holds (
+  agent TEXT NOT NULL,
+  key TEXT NOT NULL,
+  body TEXT NOT NULL,
+  session_key TEXT,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (agent, key)
+)`,
+      `CREATE INDEX IF NOT EXISTS agent_job_holds_session ON agent_job_holds (agent, session_key, created_at)`,
+      `CREATE TABLE IF NOT EXISTS agent_runs (
+  agent TEXT NOT NULL,
+  id TEXT NOT NULL,
+  job_key TEXT NOT NULL,
+  input TEXT,
+  result TEXT,
+  posted INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL,
+  PRIMARY KEY (agent, id)
+)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS agent_runs_job ON agent_runs (agent, job_key)`,
+      `CREATE TABLE IF NOT EXISTS agent_run_events (
+  agent TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  data TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (agent, run_id, seq)
 )`,
     ],
   },

@@ -14,10 +14,10 @@
   ],
 
   // The gateway Durable Object enqueues one job per question or button click; the consumer runs the agent.
-  // max_retries is 0 because an answer is not idempotent; the runtime deduplicates redelivered jobs.
+  // A job whose consumer died is delivered again and goes on where it stopped; the fourth delivery gives up.
   "queues": {
     "producers": [{ "binding": "JOBS", "queue": "echo-agent-jobs" }],
-    "consumers": [{ "queue": "echo-agent-jobs", "max_batch_size": 1, "max_retries": 0 }]
+    "consumers": [{ "queue": "echo-agent-jobs", "max_batch_size": 1, "max_retries": 3 }]
   },
 
   "durable_objects": {

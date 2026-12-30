@@ -58,6 +58,7 @@ function ctx(): ToolContext {
     sql: pgSource({ app: url }),
     services,
     secrets: secretsFrom({}),
+    callId: "run:call",
     tracer: noopTracer,
     clock: { now: () => Date.now() },
   };

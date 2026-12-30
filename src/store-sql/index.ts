@@ -271,16 +271,59 @@ export interface EvalCaseTries {
   tries: EvalTryCounts;
 }
 
+/** A job that is held by a consumer, or waits for one. */
+export interface JobHold {
+  key: string;
+  /** The job as it was queued. */
+  body: unknown;
+  sessionKey: string | null;
+  status: "claimed" | "waiting";
+}
+
+/** What a run needs to go on after a restart. */
+export interface RunRow {
+  id: string;
+  jobKey: string;
+  /** Null until the run is ready for its first model call. */
+  input: unknown;
+  /** Set once the model has answered. */
+  result: unknown;
+  /** How many parts of the answer were posted. */
+  posted: number;
+}
+
+export interface RunEvent {
+  seq: number;
+  kind: string;
+  data: unknown;
+}
+
 const applied = new WeakSet<SqlStore>();
 
-/** Applies the schema once per store object. Every statement is idempotent, so concurrent isolates are safe. */
-export async function migrate(sql: SqlStore): Promise<void> {
+/** Adding a column cannot be made conditional in SQLite, so a repeat of one is told apart by its error. */
+const ADD_COLUMN = /^\s*ALTER\s+TABLE\s+\S+\s+ADD\s/i;
+
+async function apply(sql: SqlStore, statement: string): Promise<void> {
+  try {
+    await sql.run(statement);
+  } catch (error) {
+    if (ADD_COLUMN.test(statement) && /duplicate column name/i.test(String(error instanceof Error ? error.message : error))) return;
+    throw error;
+  }
+}
+
+/**
+ * Applies the schema once per store object. Nothing locks it, so concurrent isolates may run the same statement, and one
+ * that stops halfway starts again from the top: every statement is repeatable, either by `IF NOT EXISTS` or as an
+ * `ADD COLUMN`, whose repeat is ignored.
+ */
+export async function migrate(sql: SqlStore, migrations: typeof MIGRATIONS = MIGRATIONS): Promise<void> {
   if (applied.has(sql)) return;
   await sql.run("CREATE TABLE IF NOT EXISTS agent_migrations (id INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)");
   const done = new Set((await sql.all<{ id: number }>("SELECT id FROM agent_migrations")).map((row) => Number(row.id)));
-  for (const migration of MIGRATIONS) {
+  for (const migration of migrations) {
     if (done.has(migration.id)) continue;
-    for (const statement of migration.statements) await sql.run(statement);
+    for (const statement of migration.statements) await apply(sql, statement);
     await sql.run("INSERT OR IGNORE INTO agent_migrations (id, applied_at) VALUES (?, ?)", [migration.id, Date.now()]);
   }
   applied.add(sql);
@@ -289,6 +332,30 @@ export async function migrate(sql: SqlStore): Promise<void> {
 type Row = Record<string, unknown>;
 const str = (value: unknown): string => String(value);
 const num = (value: unknown): number => Number(value);
+
+function toHold(row: Row): JobHold {
+  return {
+    key: str(row.key),
+    body: JSON.parse(str(row.body)),
+    sessionKey: row.session_key == null ? null : str(row.session_key),
+    status: str(row.status) as JobHold["status"],
+  };
+}
+
+function toAgentRun(row: Row): RunRow {
+  return {
+    id: str(row.id),
+    jobKey: str(row.job_key),
+    input: row.input == null ? null : JSON.parse(str(row.input)),
+    result: row.result == null ? null : JSON.parse(str(row.result)),
+    posted: num(row.posted),
+  };
+}
+
+/** Another job of the same conversation that came first and has not ended. */
+/** Takes one parameter: holds made before that time no longer count, so a job nobody ended cannot block its conversation for good. */
+const EARLIER_IN_SESSION = `EXISTS (SELECT 1 FROM agent_job_holds o WHERE o.agent = h.agent AND o.session_key = h.session_key AND o.key <> h.key
+  AND o.created_at >= ? AND (o.created_at < h.created_at OR (o.created_at = h.created_at AND o.key < h.key)))`;
 
 function toConfirmation(row: Row): Confirmation {
   return {
@@ -509,7 +576,7 @@ export class AgentStore {
   }
 
   async startTriggerRun(run: Pick<TriggerRun, "id" | "triggerKey" | "startedAt">): Promise<void> {
-    await this.sql.run("INSERT INTO agent_trigger_runs (agent, id, trigger_key, status, started_at) VALUES (?, ?, ?, 'running', ?)", [
+    await this.sql.run("INSERT OR IGNORE INTO agent_trigger_runs (agent, id, trigger_key, status, started_at) VALUES (?, ?, ?, 'running', ?)", [
       this.agent,
       run.id,
       run.triggerKey,
@@ -730,6 +797,9 @@ export class AgentStore {
     await this.sql.run("DELETE FROM agent_confirmations WHERE agent = ? AND created_at < ? AND status <> 'pending'", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_schedule_runs WHERE agent = ? AND started_at < ?", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_trigger_runs WHERE agent = ? AND started_at < ?", [this.agent, before]);
+    await this.sql.run("DELETE FROM agent_job_holds WHERE agent = ? AND created_at < ?", [this.agent, before]);
+    await this.sql.run("DELETE FROM agent_run_events WHERE agent = ? AND run_id IN (SELECT id FROM agent_runs WHERE agent = ? AND started_at < ?)", [this.agent, this.agent, before]);
+    await this.sql.run("DELETE FROM agent_runs WHERE agent = ? AND started_at < ?", [this.agent, before]);
     await this.sql.run("DELETE FROM agent_confirmation_homes WHERE agent = ? AND id NOT IN (SELECT id FROM agent_confirmations WHERE agent = ?)", [
       this.agent,
       this.agent,
@@ -762,6 +832,101 @@ export class AgentStore {
 
   async finishJob(key: string, status: "done" | "failed"): Promise<void> {
     await this.sql.run("UPDATE agent_jobs SET status = ? WHERE agent = ? AND key = ?", [status, this.agent, key]);
+  }
+
+  /** Keeps a job so that it can be picked up again if its consumer dies. False when it is kept already. */
+  async holdJob(key: string, body: unknown, sessionKey: string | null, at: number): Promise<boolean> {
+    const result = await this.sql.run("INSERT OR IGNORE INTO agent_job_holds (agent, key, body, session_key, status, created_at) VALUES (?, ?, ?, ?, 'claimed', ?)", [
+      this.agent,
+      key,
+      JSON.stringify(body),
+      sessionKey,
+      at,
+    ]);
+    return result.changes > 0;
+  }
+
+  /** Takes a kept job that waits, or, when the queue delivered it again (`redelivered`), one whose consumer died. False when it is not free. */
+  async retakeJob(key: string, redelivered: boolean): Promise<boolean> {
+    const result = await this.sql.run(`UPDATE agent_job_holds SET status = 'claimed' WHERE agent = ? AND key = ?${redelivered ? "" : " AND status = 'waiting'"}`, [
+      this.agent,
+      key,
+    ]);
+    return result.changes > 0;
+  }
+
+  /** Whether an earlier job of the same conversation, kept since then, has not ended. */
+  async sessionBusy(key: string, since: number): Promise<boolean> {
+    const rows = await this.sql.all(`SELECT 1 FROM agent_job_holds h WHERE h.agent = ? AND h.key = ? AND h.session_key IS NOT NULL AND ${EARLIER_IN_SESSION}`, [
+      this.agent,
+      key,
+      since,
+    ]);
+    return rows.length > 0;
+  }
+
+  /** Puts a kept job aside until the one before it in its conversation ends. */
+  async parkJob(key: string): Promise<void> {
+    await this.sql.run("UPDATE agent_job_holds SET status = 'waiting' WHERE agent = ? AND key = ?", [this.agent, key]);
+  }
+
+  /** Lets go of a job that ended. */
+  async releaseJob(key: string): Promise<void> {
+    await this.sql.run("DELETE FROM agent_job_holds WHERE agent = ? AND key = ?", [this.agent, key]);
+  }
+
+  /** The waiting job of a conversation that may run now: its first, when nothing kept since then is before it. */
+  async nextWaiting(sessionKey: string, since: number): Promise<JobHold[]> {
+    const rows = await this.sql.all(
+      `SELECT * FROM agent_job_holds h WHERE h.agent = ? AND h.status = 'waiting' AND h.session_key = ? AND h.created_at >= ? AND NOT ${EARLIER_IN_SESSION}
+       ORDER BY h.created_at, h.key`,
+      [this.agent, sessionKey, since, since],
+    );
+    return rows.map(toHold);
+  }
+
+  /** The run of a job, made the first time. `fresh` is false when an earlier consumer had opened it. */
+  async openRun(jobKey: string, id: string, at: number): Promise<RunRow & { fresh: boolean }> {
+    const result = await this.sql.run("INSERT OR IGNORE INTO agent_runs (agent, id, job_key, started_at) VALUES (?, ?, ?, ?)", [this.agent, id, jobKey, at]);
+    const [row] = await this.sql.all("SELECT * FROM agent_runs WHERE agent = ? AND job_key = ?", [this.agent, jobKey]);
+    return { ...toAgentRun(row!), fresh: result.changes > 0 };
+  }
+
+  async getRun(jobKey: string): Promise<RunRow | undefined> {
+    const [row] = await this.sql.all("SELECT * FROM agent_runs WHERE agent = ? AND job_key = ?", [this.agent, jobKey]);
+    return row && toAgentRun(row);
+  }
+
+  async saveRun(id: string, changes: { input?: unknown; result?: unknown; posted?: number }): Promise<void> {
+    const sets = [
+      ...(changes.input === undefined ? [] : [["input", JSON.stringify(changes.input)] as const]),
+      ...(changes.result === undefined ? [] : [["result", JSON.stringify(changes.result)] as const]),
+      ...(changes.posted === undefined ? [] : [["posted", changes.posted] as const]),
+    ];
+    if (!sets.length) return;
+    await this.sql.run(`UPDATE agent_runs SET ${sets.map(([column]) => `${column} = ?`).join(", ")} WHERE agent = ? AND id = ?`, [...sets.map(([, value]) => value), this.agent, id]);
+  }
+
+  async appendRunEvent(runId: string, event: RunEvent, at: number): Promise<void> {
+    await this.sql.run("INSERT INTO agent_run_events (agent, run_id, seq, kind, data, at) VALUES (?, ?, ?, ?, ?, ?)", [
+      this.agent,
+      runId,
+      event.seq,
+      event.kind,
+      JSON.stringify(event.data ?? null),
+      at,
+    ]);
+  }
+
+  async runEvents(runId: string): Promise<RunEvent[]> {
+    const rows = await this.sql.all("SELECT seq, kind, data FROM agent_run_events WHERE agent = ? AND run_id = ? ORDER BY seq", [this.agent, runId]);
+    return rows.map((row) => ({ seq: num(row.seq), kind: str(row.kind), data: JSON.parse(str(row.data)) as unknown }));
+  }
+
+  /** Removes a job's run and its steps: they are kept only while the job can still be picked up again. */
+  async deleteRun(jobKey: string): Promise<void> {
+    await this.sql.run("DELETE FROM agent_run_events WHERE agent = ? AND run_id IN (SELECT id FROM agent_runs WHERE agent = ? AND job_key = ?)", [this.agent, this.agent, jobKey]);
+    await this.sql.run("DELETE FROM agent_runs WHERE agent = ? AND job_key = ?", [this.agent, jobKey]);
   }
 
   async createConfirmation(c: Omit<Confirmation, "status" | "messageId" | "homeChannelId"> & { homeChannelId?: string | null }): Promise<void> {
@@ -954,7 +1119,7 @@ export class AgentStore {
 
   async startRun(run: Omit<ScheduleRun, "status" | "finishedAt" | "detail">): Promise<void> {
     await this.sql.run(
-      "INSERT INTO agent_schedule_runs (agent, id, schedule_id, run_at, trigger, status, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?)",
+      "INSERT OR IGNORE INTO agent_schedule_runs (agent, id, schedule_id, run_at, trigger, status, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?)",
       [this.agent, run.id, run.scheduleId, run.runAt, run.trigger, run.startedAt],
     );
   }

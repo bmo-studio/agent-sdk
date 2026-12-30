@@ -22,6 +22,11 @@ export interface ToolContext {
   /** The listed channel the answer's channel is or sits under. */
   homeChannelId?: string;
   scheduled: boolean;
+  /**
+   * The same for every attempt at this one call, and for no other call. A call that a restart cut off runs again, so a
+   * tool that changes something elsewhere can send this as an idempotency key.
+   */
+  callId: string;
   sql: SqlSource;
   services: Services;
   secrets: Secrets;

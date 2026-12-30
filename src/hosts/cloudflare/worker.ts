@@ -347,8 +347,10 @@ export function createWorker(agent: Agent, options: CreateWorkerOptions): AgentW
     async queue(batch, env) {
       const runtime = runtimeFor(env);
       for (const message of batch.messages) {
+        // Acked once the job has ended, whatever its outcome. A consumer that dies first acks nothing, and the queue
+        // delivers the job again.
         try {
-          await runtime.handle(message.body);
+          await runtime.handle(message.body, message.attempts);
         } catch (error) {
           log(`job failed: ${String(error)}`);
         }

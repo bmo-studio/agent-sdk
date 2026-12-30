@@ -68,6 +68,8 @@ export interface Harness {
   deliver(channel: string, request: Request): Promise<Response>;
   tick(advanceMs?: number): Promise<void>;
   drain(): Promise<void>;
+  /** Hands the job that failed last to the runtime again, as a queue does when the consumer died before acking it. */
+  redeliver(): Promise<void>;
   /** The bot's messages after the given one, in all channels. */
   repliesAfter(message?: DiscordMessage): DiscordMessage[];
   audit(): Promise<AuditRow[]>;
@@ -137,12 +139,19 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
   const store = new AgentStore(options.store, agent.name);
   await store.migrate();
 
+  let failed: { job: Job; delivery: number } | undefined;
+
   async function drain() {
     await server.flush();
     while (pending.length) {
       const job = pending.shift()!;
       jobs.push(job);
-      await runtime.handle(job);
+      try {
+        await runtime.handle(job);
+      } catch (error) {
+        failed = { job, delivery: 1 };
+        throw error;
+      }
     }
   }
 
@@ -210,6 +219,11 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
       await drain();
     },
     drain,
+    async redeliver() {
+      if (!failed) throw new Error("no job has failed yet");
+      await runtime.handle(failed.job, ++failed.delivery);
+      await drain();
+    },
     repliesAfter(message) {
       const after = message ? BigInt(message.id) : 0n;
       return discord.botMessages().filter((m) => BigInt(m.id) > after);

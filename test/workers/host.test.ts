@@ -326,6 +326,33 @@ describe("the Cloudflare host", () => {
     expect(audit.results.map((r) => r.kind)).toEqual(["message", "reply"]);
   });
 
+  it("tells the runtime how often the queue has delivered a job: the fourth time, it gives up", async () => {
+    const message = question("ping again");
+    const job: Job = {
+      kind: "message",
+      message: {
+        id: message.id,
+        channelId: message.channel_id,
+        workspaceId: echoAgent.access.workspace,
+        homeChannelId: message.channel_id,
+        inThread: false,
+        author: { id: message.author!.id, name: "staff" },
+        roles: [echoAgent.access.roles[0]!],
+        text: "ping again",
+        images: [],
+        attachments: [],
+      },
+    };
+    const before = discord.botMessages().length;
+    const batch = createMessageBatch<Job>("test-jobs", [{ id: "2", timestamp: new Date(), body: job, attempts: 4 }]);
+    const ctx = createExecutionContext();
+    await worker.queue(batch, env, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(discord.botMessages().slice(before).map((m) => m.content)).toEqual(["Something went wrong while answering; please try again."]);
+    const holds = await env.DB.prepare("SELECT COUNT(*) AS n FROM agent_job_holds").first<{ n: number }>();
+    expect(holds?.n).toBe(0);
+  });
+
   it("connects the gateway from the cron and routes a mention through the queue to an answer", async () => {
     const ctx = createExecutionContext();
     await worker.scheduled(createScheduledController({ cron: "* * * * *", scheduledTime: Date.now() }), env, ctx);
