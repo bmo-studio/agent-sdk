@@ -1,0 +1,15 @@
+// Local only (`wrangler dev`): see worker.ts. Never deployed, so the ids are placeholders.
+{
+  "name": "agent-sdk-local-run",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [{ "binding": "DB", "database_name": "local-run", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../../migrations" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "local-run-jobs" }],
+    "consumers": [{ "queue": "local-run-jobs", "max_batch_size": 1, "max_retries": 3 }]
+  },
+  "durable_objects": { "bindings": [{ "name": "GATEWAY", "class_name": "Gateway" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway"] }],
+  "vars": { "DISCORD_BOT_TOKEN": "test-token", "AGENT_ADMIN_TOKEN": "test-admin-token-0123456789abcdef0123" }
+}
