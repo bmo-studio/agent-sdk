@@ -52,6 +52,7 @@ describe("ga4Report", () => {
       sql: { names: () => [], connect: async () => { throw new Error("no"); } },
       services: { names: () => [], fetch: async () => new Response() },
       secrets: secretsFrom({ GA4_KEY: account.json }),
+      callId: "run:call",
       tracer: noopTracer,
       clock: { now: () => Date.now() },
     };

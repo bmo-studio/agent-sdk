@@ -6,7 +6,7 @@
   "d1_databases": [{ "binding": "DB", "database_name": "test", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../../migrations" }],
   "queues": {
     "producers": [{ "binding": "JOBS", "queue": "test-jobs" }],
-    "consumers": [{ "queue": "test-jobs", "max_batch_size": 1, "max_retries": 0 }]
+    "consumers": [{ "queue": "test-jobs", "max_batch_size": 1, "max_retries": 3 }]
   },
   "durable_objects": { "bindings": [{ "name": "GATEWAY", "class_name": "Gateway" }, { "name": "EVALS", "class_name": "Evals" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gateway"] }, { "tag": "v2", "new_sqlite_classes": ["Evals"] }],

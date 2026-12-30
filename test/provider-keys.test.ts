@@ -339,7 +339,7 @@ it("gives tools neither the store nor a key", async () => {
   const h = await createHarness({ agent: b.h.agent, model, store, fallbackEncryptionKey: ADMIN_TOKEN });
   await h.start();
   await h.say("hi", { as: h.staff });
-  expect(Object.keys(context).sort()).toEqual(["agent", "asker", "channelId", "clock", "homeChannelId", "scheduled", "secrets", "services", "sql", "tracer"]);
+  expect(Object.keys(context).sort()).toEqual(["agent", "asker", "callId", "channelId", "clock", "homeChannelId", "scheduled", "secrets", "services", "sql", "tracer"]);
   expect((context.sql as { names(): string[] }).names()).toEqual([]);
   expect((context.secrets as { get(name: string): unknown }).get("AGENT_ADMIN_TOKEN")).toBeUndefined();
 });

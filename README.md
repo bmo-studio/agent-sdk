@@ -143,7 +143,7 @@ export default { fetch: worker.fetch, queue: worker.queue, scheduled: worker.sch
   "d1_databases": [{ "binding": "DB", "database_name": "pm-bot", "database_id": "<id>", "migrations_dir": "node_modules/@bmo-studio/agent-sdk/migrations" }],
   "queues": {
     "producers": [{ "binding": "JOBS", "queue": "pm-bot-jobs" }],
-    "consumers": [{ "queue": "pm-bot-jobs", "max_batch_size": 1, "max_retries": 0 }]
+    "consumers": [{ "queue": "pm-bot-jobs", "max_batch_size": 1, "max_retries": 3 }]
   },
   "durable_objects": {
     "bindings": [
@@ -169,8 +169,10 @@ get only `bindings.secrets`. The model's API key is not one of them: enter it on
   with `Upgrade: websocket`, then `accept()`), keeps resume state in its storage, and drives heartbeat,
   hello timeout and reconnect backoff from one alarm. It enqueues jobs and never runs the agent loop.
   An outbound socket cannot hibernate, so this object stays awake.
-- **Queue consumer** runs the agent loop for each job. Jobs are deduplicated in the store, so a
-  redelivered one is handled once; `max_retries` is 0 because an answer is not idempotent.
+- **Queue consumer** runs the agent loop for each job and acks it once it has ended, whatever its outcome. A
+  consumer that dies first acks nothing, so the queue delivers the job again and the next consumer goes on with
+  it (see Restarts). `max_retries` is 3: the fourth delivery is the one that gives up and tells the asker. Jobs
+  are deduplicated in the store, so a second copy of a job is handled once.
 - **Cron** (every minute) keeps the gateway connected, starts due schedules, expires confirmations and
   purges audit rows older than `retentionDays`.
 - **D1** is the `SqlStore` (`wrangler d1 migrations apply`; the runtime also applies the schema on
@@ -393,6 +395,35 @@ renamed, the new name starts with the settings in code, and the old settings are
 
 A schedule runs without a tool that is off, and an API or code schedule also without one that now needs Confirm. A run
 left with no tool at all is refused, with the reason in its history. `schedule_create` offers only the tools that are on.
+
+### Restarts
+
+A question or a scheduled run survives the death of the consumer that was answering it (a deploy, a crash, the host's
+time limit). The runtime keeps each step in the store as it happens: the model's tool calls, the start of each tool and
+its result, and the answer before it is posted. A job is acked only when it has ended, so the queue delivers a dead
+consumer's job again, and the next consumer goes on after the last kept step:
+
+- A model call that was cut off is made again.
+- A tool that had finished is not run again; the model gets the kept result.
+- A tool that was cut off runs again. Tools are assumed safe to repeat: one that changes something elsewhere should
+  send `ctx.callId`, which is the same for every attempt at one call, as an idempotency key.
+- An answer that was kept is posted from its first part that was not, without another model call. If the consumer died
+  between posting a part and noting it, that part is posted twice.
+
+A job whose consumer died `MAX_INTERRUPTIONS` (3) times is given up on its next delivery: the asker is told that
+something went wrong, and the run is marked failed in its trigger's or schedule's history. The queue must therefore
+deliver a job four times (`max_retries: 3`); with fewer, a job that keeps dying ends without a word. The kept steps
+are removed when the job ends. Nothing of this makes a tool's effect exactly-once; only the tool can.
+
+This rests on the queue delivering an unacked job again. A host whose queue does not passes no delivery count to
+`runtime.handle(job, delivery)`, and a job whose consumer dies there is lost, as before.
+
+Messages in one thread, or in one chat on a platform without threads, are answered one after another: a message that
+arrives while an earlier one is being answered waits for it. A job that nobody ended stops holding back its
+conversation after an hour.
+
+Not covered: a click on Confirm, which runs a tool that must not run twice, and the admin chat, whose answer ends with
+its request.
 
 ## MCP servers
 
@@ -732,6 +763,7 @@ Always on; nothing in `defineAgent` turns them off.
 | Limits | `steps` model calls and `maxTokens` tokens (input and output) per question; `questionsPerHour` per asker. |
 | Result size | Every tool result is cut to `resultRows` (200) rows and `resultBytes` (16 KiB) before the model sees it, with a note saying what was cut. |
 | Mentions | Every send and edit pings no one (on Discord, `allowed_mentions: { parse: [] }`), and `@everyone`/`@here` are defused in the text too. |
+| Restarts | A tool call that a restart cut off runs again, with the same `ctx.callId`. |
 | Confirm | A tool with `approval: "confirm"` (and every MCP tool an admin has not set to run at once) posts a preview with Confirm and Cancel and runs only when the asker clicks Confirm within `confirmMinutes` (15). Pending confirmations are stored with their expiry. |
 | Triggers | A run gets only its trigger's tools; a paused trigger answers nothing in its channels. |
 | Memory | Off by default. Notes reach the model as data, are capped in size, and are refused if they hold an email or phone number. Scheduled runs and the admin chat cannot save. |
