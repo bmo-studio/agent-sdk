@@ -41,7 +41,7 @@ A run lives in one queue consumer. The queue never retried (`max_retries: 0`, be
 ## Consequences
 
 - A run starts again as soon as the queue delivers its job again.
-- This depends on the host's queue. Cloudflare's docs say an unacked message is delivered again when the handler fails, but not what happens when a consumer is killed for its CPU, memory or 15-minute limit, or by a deploy. That is not tested yet. On a host with no retries a dead consumer's job is lost, as before.
+- This depends on the host's queue. On Cloudflare Queues, tested 2026-12-30 with a throwaway Worker (batch size 1, `max_retries: 3`, ack after the work): a consumer killed for its CPU limit, its memory limit or the 15-minute limit had its message delivered again, about 5 seconds after the CPU kill and at once after the other two; a consumer that died every time got four deliveries, then the message was dropped; a deploy did not kill a running consumer, which finished on the old version. On a host with no retries a dead consumer's job is lost, as before.
 - With fewer than 3 retries configured, a job that keeps dying ends without telling the asker.
 - The death count is per job, and does not start again when the run gets further.
 - An answer part posted just before a crash can be posted twice.
