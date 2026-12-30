@@ -46,7 +46,7 @@ export class ZaloApi {
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       status = response.status;
-      answer = await response.json().catch(() => undefined);
+      answer = (await response.json().catch(() => undefined)) as typeof answer;
     } catch (error) {
       throw new ZaloError(`Zalo ${method}: ${String(error).replaceAll(this.options.token, "<token>")}`);
     }
